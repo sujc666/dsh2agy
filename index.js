@@ -224,6 +224,8 @@ class AgyConnection {
     this.replaying = false
     /** Serializes turns: agy handles one prompt at a time per session. */
     this.queue = Promise.resolve()
+    /** Turns accepted but not yet started; 0 means the agent is idle. */
+    this.pendingTurns = 0
     /** Session id currently executing a prompt turn inside this connection. */
     this.busySessionId = null
   }
@@ -573,11 +575,24 @@ class AgyConnection {
    * Turns are serialized: agy rejects a second prompt while one is running, and
    * both the panel and the tool can arrive concurrently.
    */
+  /**
+   * Queue one turn behind whatever is already running.
+   *
+   * `agy` answers one `session/prompt` at a time, so a second message must wait
+   * rather than be dropped or interleaved. The queue is what makes that safe;
+   * `pendingTurns` exposes its depth so a surface can say "queued" instead of
+   * pretending the message was lost.
+   */
   async prompt(text) {
+    this.pendingTurns += 1
+    this.emit({ type: 'queued', depth: this.pendingTurns })
     const turn = this.queue.then(() => this.#runTurn(text))
     // A failed turn must not poison the queue for the next caller.
     this.queue = turn.catch(() => undefined)
-    return turn
+    return turn.finally(() => {
+      this.pendingTurns = Math.max(0, this.pendingTurns - 1)
+      this.emit({ type: 'queued', depth: this.pendingTurns })
+    })
   }
 
   async #runTurn(text) {
@@ -1285,6 +1300,7 @@ export function apply(ctx, config = {}) {
       sendJson(res, 200, {
         running: connection?.sessionId !== null,
         busy: connection?.busySessionId !== null,
+        queueDepth: connection?.pendingTurns ?? 0,
         sessionId: connection?.sessionId ?? null,
         agyPath: settings.agyPath,
         usage: connection?.lastUsage ?? null,
@@ -1330,6 +1346,7 @@ export function apply(ctx, config = {}) {
         version: BUNDLE_VERSION,
         running: connection?.sessionId !== null,
         busy: connection?.busySessionId !== null,
+        queueDepth: connection?.pendingTurns ?? 0,
         sessionId: connection?.sessionId ?? null,
         usage: connection?.lastUsage ?? null,
         title: connection?.lastTitle ?? '',

@@ -515,6 +515,18 @@
   .send::before { content: ''; position: absolute; inset: 0; border-radius: 9999px;
                   background: color-mix(in srgb, var(--text) 12%, transparent);
                   transition: opacity .18s cubic-bezier(.16,1,.3,1); }
+  .stop-btn { width: 34px; height: 34px; flex: none; display: inline-flex;
+              align-items: center; justify-content: center; border: 0;
+              border-radius: 9999px; padding: 0; margin-right: 4px;
+              background: color-mix(in srgb, var(--danger) 12%, transparent);
+              color: var(--danger); }
+  .stop-btn[hidden] { display: none; }
+  .stop-btn:active { transform: scale(.93); }
+  /* a queued bubble is dimmed and labelled until its turn starts */
+  .you.queued { opacity: .72; }
+  .you-queued { display: block; margin-top: 5px; font-size: 11.5px;
+                color: rgb(255 255 255 / 78%); font-weight: 500;
+                letter-spacing: .01em; }
   .send.ready::before { background: var(--primary); }
   .send.stop::before { background: var(--danger); }
   .send::after { content: ''; position: absolute; inset: -3px; border-radius: 9999px;
@@ -578,6 +590,11 @@
       <textarea class="input" id="input" placeholder="给 Antigravity 发指令…" rows="1"></textarea>
       <div class="input-foot">
         <span class="input-status" id="status"></span>
+        <button class="stop-btn" id="stop" type="button" aria-label="停止" hidden>
+          <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="4" y="4" width="8" height="8" rx="1.6" fill="currentColor"/>
+          </svg>
+        </button>
         <button class="send idle" id="send" type="button" aria-label="发送" disabled>
           <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
             <path d="M8 13V3M4 7l4-4 4 4" stroke="currentColor" stroke-width="1.9"
@@ -598,6 +615,7 @@
   var stream = document.getElementById('stream')
   var input = document.getElementById('input')
   var sendBtn = document.getElementById('send')
+  var stopBtn = document.getElementById('stop')
   var statusEl = document.getElementById('status')
   var meter = document.getElementById('meter')
   var meterText = document.getElementById('meter-text')
@@ -624,6 +642,24 @@
   /* When the current load began, so the waiting screen can count up. */
   /* True while the host is still replaying and the rows will arrive as an event. */
   var pendingFromHost = false
+  /* Turns accepted by the host but not yet started. */
+  var queueDepth = 0
+
+  /**
+   * Mark the trailing user messages as queued.
+   *
+   * The host runs one turn at a time, so a message sent mid-turn waits. `depth`
+   * counts accepted turns that have not started; those are exactly the newest
+   * user bubbles, so the last `depth` of them carry the marker.
+   */
+  function markQueued() {
+    var users = items.filter(function (it) { return it.role === 'user' })
+    users.forEach(function (it) { it.queued = false })
+    for (var i = users.length - 1, n = queueDepth; i >= 0 && n > 0; i--, n--) {
+      users[i].queued = true
+    }
+    render()
+  }
   var loadingStartedAt = 0
   var loadingTick = null
 
@@ -1035,9 +1071,11 @@
 
     connDot.className = offline ? 'conn off' : 'conn'
 
-    sendBtn.className = busy ? 'send stop' : (input.value.trim() === '' ? 'send idle' : 'send ready')
-    sendBtn.disabled = busy ? false : input.value.trim() === ''
-    sendBtn.setAttribute('aria-label', busy ? '停止' : '发送')
+    sendBtn.className = input.value.trim() === '' ? 'send idle' : 'send ready'
+    sendBtn.disabled = input.value.trim() === ''
+    sendBtn.setAttribute('aria-label', '发送')
+    // The stop control only exists while a turn is actually running.
+    if (stopBtn) stopBtn.hidden = !busy
     /*
      * Both glyphs stay mounted so the arrow can rotate into the stop square
      * instead of the DOM being swapped out from under the reader.
@@ -1395,7 +1433,14 @@
         index++
       } else if (item.role === 'user') {
         node = el('div', 'you-wrap')
-        node.appendChild(el('div', 'you', item.text))
+        var bubble = el('div', 'you', item.text)
+        if (item.queued) {
+          // Still waiting behind the running turn; say so rather than pretend
+          // it was delivered.
+          bubble.className = 'you queued'
+          bubble.appendChild(el('span', 'you-queued', '排队中'))
+        }
+        node.appendChild(bubble)
         index++
       } else if (item.role === 'note') {
         node = el('div', 'note', item.text)
@@ -2146,8 +2191,20 @@
           if (items[j].requestId === event.requestId) items[j].resolved = event.decision
         }
         scheduleRender(); return
+      case 'queued':
+        /*
+         * `depth` counts accepted turns that have not started. The bubble for
+         * each still-waiting message stays marked until its turn begins.
+         */
+        queueDepth = typeof event.depth === 'number' ? event.depth : 0
+        markQueued()
+        return
       case 'turn-start':
-        phase = 'working'; thoughtStartedAt = Date.now(); setBusy(true); return
+        phase = 'working'; thoughtStartedAt = Date.now(); setBusy(true)
+        // `markQueued` recomputes from the host's depth, which already excludes
+        // the turn that just started.
+        markQueued()
+        return
       case 'turn-end':
         setBusy(false); phase = 'ready'
         if (thoughtStartedAt > 0) {
@@ -2210,12 +2267,25 @@
 
   function send() {
     var text = input.value.trim()
-    if (text === '' || busy) return
+    if (text === '') return
     var startFresh = sessionId === null
     input.value = ''
     historyRequested = true
-    items.push({ role: 'user', text: text })
-    phase = 'starting'; setBusy(true); render()
+    /*
+     * Mark it queued up front when a turn is already running: the host will
+     * confirm the real depth, but the bubble should not look delivered-and-lost
+     * in the meantime.
+     */
+    var wasBusy = busy
+    items.push({ role: 'user', text: text, queued: wasBusy })
+    phase = 'starting'; setBusy(true)
+    /*
+     * If a turn was already running, this message waits behind it. Say so now
+     * rather than waiting for the host's event, which only arrives once the
+     * queue changes.
+     */
+    if (wasBusy) queueDepth = Math.max(queueDepth, 1)
+    markQueued()
     var payload = startFresh ? { text: text, newSession: true } : { text: text, sessionId: sessionId }
     fetch(API + '/send', {
       method: 'POST',
@@ -2239,8 +2309,17 @@
     })
   }
 
-  sendBtn.onclick = function () { if (busy) stopTurn(); else send() }
+  sendBtn.onclick = function () { send() }
+  if (stopBtn) stopBtn.onclick = function () { stopTurn() }
   input.addEventListener('input', renderStatus)
+  // Keep the send button's enabled state in step with the field, not only with
+  // the turn state: a message typed during a turn must be sendable.
+  input.addEventListener('input', function () {
+    if (sendBtn.disabled === (input.value.trim() !== '')) {
+      sendBtn.disabled = input.value.trim() === ''
+      sendBtn.className = input.value.trim() === '' ? 'send idle' : 'send ready'
+    }
+  })
   input.addEventListener('keydown', function (e) {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() }
   })

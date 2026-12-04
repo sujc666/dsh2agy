@@ -70,6 +70,7 @@ window.__ModuleLoader__.load({
       recentConversations: '最近会话',
       viewAll: '全部',
       historyLoaded: '已载入 {count} 条历史',
+      queued: '排队中',
       loadingTitle: '正在载入这段会话',
       loadingHint: '这段对话的历史较长，第一次打开需要一些时间。',
       loadingSlowHint: '这个会话历史很长，Antigravity 需要把它整个读一遍。请再等一会儿，载入完成后会自动显示。',
@@ -167,6 +168,7 @@ window.__ModuleLoader__.load({
       recentConversations: 'Recent conversations',
       viewAll: 'All',
       historyLoaded: 'Loaded {count} earlier messages',
+      queued: 'Queued',
       loadingTitle: 'Loading this conversation',
       loadingHint: 'This conversation has a long history; the first open takes a while.',
       loadingSlowHint: 'Antigravity has to read this whole conversation. It will appear on its own once that finishes.',
@@ -557,6 +559,9 @@ window.__ModuleLoader__.load({
           inset 0 1px 0 rgb(255 255 255 / 22%);
         animation:agy-launch-msg 180ms cubic-bezier(.16,1,.3,1);}
       .agy-you a{color:#fff;text-decoration:underline;}
+      .agy-you.queued{opacity:.72;}
+      .agy-you-queued{display:block;margin-top:5px;font-size:11.5px;
+        color:rgb(255 255 255 / 78%);font-weight:500;letter-spacing:.01em;}
       /* the tail makes the direction unmistakable at a glance */
       .agy-you::after{content:'';position:absolute;right:-1px;bottom:0;
         width:11px;height:11px;
@@ -1490,6 +1495,8 @@ window.__ModuleLoader__.load({
       const scroller = React.useRef(null)
       /* When the current load began, so the waiting screen can count up. */
       const [loadingStartedAt, setLoadingStartedAt] = React.useState(0)
+      /* Turns accepted by the host but not yet started. */
+      const [queueDepth, setQueueDepth] = React.useState(0)
       const sessionIdRef = React.useRef(null)
       const busyRef = React.useRef(false)
       const historySeqRef = React.useRef(0)
@@ -1792,6 +1799,31 @@ window.__ModuleLoader__.load({
         if (bottom) setNewOutput(false)
       }
 
+      /*
+       * Mark the trailing user bubbles that are still waiting.
+       *
+       * Derived rather than stored per item: the host owns the queue, and
+       * recomputing from its depth keeps the marker correct even if an event is
+       * missed.
+       */
+      React.useEffect(() => {
+        setItems((previous) => {
+          const users = previous.filter((entry) => entry.role === 'user')
+          if (users.length === 0) return previous
+          const want = Math.min(queueDepth, users.length)
+          const marked = new Set(users.slice(users.length - want))
+          let changed = false
+          const next = previous.map((entry) => {
+            if (entry.role !== 'user') return entry
+            const shouldQueue = marked.has(entry)
+            if (Boolean(entry.queued) === shouldQueue) return entry
+            changed = true
+            return { ...entry, queued: shouldQueue }
+          })
+          return changed ? next : previous
+        })
+      }, [queueDepth, items.length])
+
       /* Repaint once a second during a load: a moving clock proves it is alive. */
       const [, setLoadTick] = React.useState(0)
       React.useEffect(() => {
@@ -1892,6 +1924,14 @@ window.__ModuleLoader__.load({
               item.requestId === event.requestId ? { ...item, resolved: event.decision } : item
             )))
             return
+          case 'queued':
+            /*
+             * `depth` counts accepted turns that have not started. Those are
+             * exactly the newest user bubbles, so the last `depth` of them
+             * carry the "queued" marker.
+             */
+            setQueueDepth(typeof event.depth === 'number' ? event.depth : 0)
+            return
           case 'turn-start':
             setPhase('working')
             setThoughtStartedAt(Date.now())
@@ -1979,7 +2019,8 @@ window.__ModuleLoader__.load({
 
       const send = async () => {
         const text = draft.trim()
-        if (text === '' || busy) return
+        // A turn in flight does not block a new message: the host queues it.
+        if (text === '') return
         const startFresh = sessionIdRef.current === null
         setDraft('')
         push({ role: 'user', text })
@@ -2236,7 +2277,8 @@ window.__ModuleLoader__.load({
         }
         if (item.role === 'user') {
           rendered.push(h('div', { key: `u${index}`, className: 'agy-you-wrap' },
-            h('div', { className: 'agy-you' }, item.text)))
+            h('div', { className: item.queued ? 'agy-you queued' : 'agy-you' }, item.text,
+              item.queued ? h('span', { className: 'agy-you-queued' }, t('queued')) : null)))
           continue
         }
         if (item.role === 'note') {
