@@ -1,0 +1,9 @@
+﻿node_modules/
+dist/
+*.log
+.DS_Store
+Thumbs.db
+sessions.json
+preferences.json
+docs/icon-alternatives.png
+docs/icon-candidates.png

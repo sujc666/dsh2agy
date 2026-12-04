@@ -1,0 +1,25 @@
+# dsh2agy — insert the plugin into the profile.
+#
+# Every path stays empty on purpose. Empty means "discover it": the plugin
+# probes the usual `agy` install locations and falls back to PATH, so this file
+# works unchanged on any machine. Fill a value in only to override discovery —
+# for example a portable install, or a second account with its own login.
+#
+#   agyPath     full path to the Antigravity CLI (`agy`) if discovery misses it
+#   geminiDir   the `.gemini` directory to share with the desktop app
+#   appDataDir  Antigravity app-data folder name, usually `antigravity`
+#   proxyUrl    local proxy the agent should dial, if your setup needs one
+#   cwd         working directory for new conversations, default: process cwd
+#   accountHome home directory to use instead of the real one, for an isolated login
+#   dataDir     where this plugin keeps its own preferences file
+- insert:
+    - id: dsh2agy
+      name: '@jeanc/dsh2agy'
+      inject: [webServer, connection, tools]
+      config:
+        agyPath: ''
+        geminiDir: ''
+        # Kept as a default because this is the folder name Antigravity uses;
+        # it is what makes conversations here visible in the desktop app.
+        appDataDir: antigravity
+        proxyUrl: ''

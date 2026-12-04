@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "dsh2agy",
+    "description": "在 DSH 侧边面板里直接和本机 Antigravity（agy）对话：输入原样送给 agy，回复逐字流式回来，工具调用与上下文用量实时可见，它要执行的每条命令都等你批准。可浏览并恢复已有会话，会话与 Antigravity 桌面应用共享。DSH 不在链路上，不额外消耗模型 token，也不向 Google 转发任何请求。",
+    "detail": "docs/DETAIL.md"
+  }
+}

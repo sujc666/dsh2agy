@@ -1,0 +1,71 @@
+{
+  "name": "@jeanc/dsh2agy",
+  "version": "0.13.0",
+  "private": true,
+  "type": "module",
+  "description": "Drive your local Antigravity (agy) coding agent from DeepSeek Harness — streaming replies, visible tool calls, per-command approval, shared conversations, and a phone extension.",
+  "license": "MIT",
+  "author": "dsh2agy contributors",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "antigravity",
+    "agy",
+    "acp",
+    "agent",
+    "coding-agent"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "locale/*.json",
+    "docs/DETAIL.md",
+    "docs/icon-final.png",
+    "icon.svg",
+    "extensions/**"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
+    }
+  },
+  "dshMobileExtensions": "extensions",
+  "dshMobileDataServices": [
+    {
+      "service": "dsh2agy",
+      "allow": [
+        "/dsh2agy/"
+      ]
+    }
+  ],
+  "engines": {
+    "dsh": ">=0.2.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JeanC/dsh2agy.git"
+  },
+  "homepage": "https://github.com/JeanC/dsh2agy#readme",
+  "bugs": {
+    "url": "https://github.com/JeanC/dsh2agy/issues"
+  }
+}

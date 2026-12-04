@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "dsh2agy",
+    "description": "Drive your local Antigravity (agy) coding agent from a DSH side panel: prompts go straight to agy, its reply streams back live with visible tool calls and context usage, and every command it wants to run waits for your approval. Browse and resume existing conversations; they are the same ones the Antigravity desktop app shows. DSH does not sit in the model path, so no extra model tokens are spent and nothing is forwarded to Google.",
+    "detail": "docs/DETAIL.md"
+  }
+}

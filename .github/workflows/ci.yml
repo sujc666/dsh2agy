@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Syntax check the Host half
+        run: node --check index.js
+
+      - name: Syntax check the desktop Client half
+        run: node --check client.js
+
+      - name: Syntax check the mobile inline script
+        run: |
+          node -e "
+            const fs = require('node:fs')
+            const html = fs.readFileSync('extensions/dsh2agy/index.html', 'utf8')
+            const m = html.match(/<script>([\s\S]*?)<\/script>/)
+            if (!m) throw new Error('no <script> block found')
+            fs.writeFileSync(process.env.RUNNER_TEMP + '/mobile.js', m[1])
+          "
+          node --check "$RUNNER_TEMP/mobile.js"
+
+      - name: Validate every JSON manifest
+        run: |
+          node -e "
+            const fs = require('node:fs')
+            const files = [
+              'package.json',
+              'locale/en.json',
+              'locale/zh.json',
+              'extensions/dsh2agy/manifest.json',
+            ]
+            for (const f of files) JSON.parse(fs.readFileSync(f, 'utf8'))
+            console.log('all manifests valid')
+          "
+
+      - name: Check the icon meets the plugin spec
+        run: |
+          node -e "
+            const fs = require('node:fs')
+            const icon = fs.readFileSync('icon.svg', 'utf8')
+            const fail = (m) => { console.error('icon: ' + m); process.exit(1) }
+            if (Buffer.byteLength(icon) > 256 * 1024) fail('larger than 256 KiB')
+            if (!icon.includes('viewBox=\"0 0 36 36\"')) fail('viewBox must be 0 0 36 36')
+            if (/<rect/.test(icon)) fail('the plugin manager draws the background tile')
+            if (/<script|<style|<text/.test(icon)) fail('no script, style, or text elements')
+            console.log('icon ok')
+          "
+
+      - name: Markdown parser must not hang
+        run: |
+          node -e "
+            const fs = require('node:fs')
+            const src = fs.readFileSync('client.js', 'utf8')
+            const start = src.indexOf('    function splitRow(line) {')
+            const end = src.indexOf('    /** Copy-to-clipboard affordance', start)
+            if (start < 0 || end < 0) throw new Error('cannot locate the parser')
+            const { parseBlocks } = new Function(
+              src.slice(start, end) + '; return { parseBlocks }'
+            )()
+            const cases = [
+              '\`\`\`\`markdown\nx\n\`\`\`\`',
+              '\`\`\` js\nx\n\`\`\`',
+              '\`\`\`js title=\"a\"\ny\n\`\`\`',
+              '\`\`\`js\nunterminated',
+              'plain text',
+            ]
+            for (const c of cases) parseBlocks(c)
+            console.log('parser ok on ' + cases.length + ' shapes')
+          "

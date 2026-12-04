@@ -1,0 +1,1593 @@
+/**
+ * Host half of dsh2agy.
+ *
+ * Owns one long-lived `agy acp` stdio process and exposes it to the Web client
+ * over three named HTTP routes plus an SSE event stream. The panel talks to agy
+ * directly; the DSH model is not in the path.
+ *
+ * Nothing here forwards requests to Google: agy builds and signs its own
+ * traffic. We only spawn it, feed it prompts, and read what it reports.
+ */
+
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import {
+  existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
+} from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join, sep } from 'node:path'
+import { createRequire } from 'node:module'
+
+const require = createRequire(import.meta.url)
+
+/**
+ * The bundle version, read from the manifest rather than written twice.
+ *
+ * The phone page shows a version badge, and a hard-coded string there drifted
+ * from this file on every release. Serving the value keeps one source of truth.
+ */
+const BUNDLE_VERSION = (() => {
+  try {
+    return String(require('./package.json').version ?? '')
+  } catch {
+    return ''
+  }
+})()
+
+export const name = 'dsh2agy'
+
+/**
+ * Route prefix. Deliberately outside `/api`: that prefix belongs to the
+ * connection service, which answers unknown sub-paths itself before a named
+ * route is consulted.
+ */
+const ROUTE_PREFIX = '/dsh2agy'
+
+/**
+ * Deadline for one JSON-RPC round trip, in milliseconds.
+ *
+ * A cold `agy` boot has to spawn the child, handshake, and enumerate every
+ * stored conversation — several hundred of them on a busy machine — which can
+ * legitimately take a minute. The deadline exists to turn a wedged child into a
+ * visible error, not to hurry a slow one, so it is set well above the worst
+ * observed cold start.
+ */
+const REQUEST_TIMEOUT_MS = 120000
+
+/** Budget for a `session/prompt` turn, which may legitimately run for minutes. */
+const TURN_TIMEOUT_MS = 30 * 60 * 1000
+
+/** Keys forwarded to the child so agy can find its system libraries. */
+const FORWARD_KEYS = [
+  'SystemRoot', 'SYSTEMROOT', 'SystemDrive', 'windir', 'WINDIR',
+  'COMSPEC', 'ComSpec', 'PATHEXT', 'PATH',
+  'USERPROFILE', 'HOME', 'HOMEDRIVE', 'HOMEPATH',
+  'USERNAME', 'USER', 'USERDOMAIN',
+  'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP', 'TMPDIR',
+]
+
+/**
+ * Build the child environment.
+ *
+ * The default profile inherits the real HOME, so the plugin shares the same
+ * conversation store the Antigravity desktop app and `agy` CLI already use:
+ * a session started here shows up there, and vice versa. A `geminiDir` or
+ * `accountHome` override exists for people who deliberately want an isolated
+ * login; nothing is copied or impersonated either way.
+ *
+ * `ELECTRON_RUN_AS_NODE` is dropped: the parent is an Electron process and that
+ * variable would corrupt the child.
+ */
+function childEnv(config) {
+  const env = {}
+  for (const key of FORWARD_KEYS) {
+    const value = process.env[key]
+    if (value !== undefined && value !== '') env[key] = value
+  }
+  const home = config.accountHome?.trim()
+  if (home) {
+    const gemini = join(home, '.gemini')
+    env.HOME = home
+    env.USERPROFILE = home
+    env.GEMINI_CLI_HOME = gemini
+    env.ANTIGRAVITY_GEMINI_DIR = gemini
+    env.ANTIGRAVITY_APP_DATA_DIR = join(gemini, 'antigravity-cli')
+    const match = /^([A-Za-z]:)(.*)$/.exec(home)
+    if (match) {
+      env.HOMEDRIVE = match[1]
+      env.HOMEPATH = match[2]
+    }
+  }
+  const proxy = config.proxyUrl?.trim()
+  if (proxy) {
+    env.HTTP_PROXY = proxy
+    env.HTTPS_PROXY = proxy
+    env.NO_PROXY = 'localhost,127.0.0.1,::1'
+  }
+  delete env.ELECTRON_RUN_AS_NODE
+  return env
+}
+
+/**
+ * Command-line arguments for the `acp` subcommand.
+ *
+ * `--gemini-dir` / `--app-data-dir` let the process use an existing store, which
+ * is how a session started here becomes visible in the Antigravity app. They
+ * are only passed when configured, so the default keeps agy's own discovery.
+ */
+function childArgs(config) {
+  const args = ['acp']
+  const geminiDir = config.geminiDir?.trim()
+  if (geminiDir) args.push('--gemini-dir', geminiDir)
+  const appDataDir = config.appDataDir?.trim()
+  if (appDataDir) args.push('--app-data-dir', appDataDir)
+  return args
+}
+
+/** Collect the visible text of one ACP content block. */
+function contentText(content) {
+  if (content === null || typeof content !== 'object') return ''
+  if (typeof content.text === 'string') return content.text
+  return ''
+}
+
+/**
+ * Where `agy` is installed, in the order worth trying.
+ *
+ * Ordered by likelihood on a fresh machine so the common case finds the binary
+ * on the first probe and the reader never has to read an error.
+ */
+function agyCandidates() {
+  const home = process.env.USERPROFILE ?? homedir()
+  const appData = process.env.APPDATA ?? ''
+  const list = []
+  if (process.platform === 'win32') {
+    if (home) list.push(join(home, '.gemini', 'bin', 'agy.exe'))
+    if (appData) list.push(join(appData, 'Antigravity', 'agy.exe'))
+    list.push('agy.exe', 'agy.cmd')
+  } else {
+    if (home) list.push(join(home, '.gemini', 'bin', 'agy'))
+    list.push('/usr/local/bin/agy', '/opt/homebrew/bin/agy', 'agy')
+  }
+  return list
+}
+
+/**
+ * Resolve the agent binary.
+ *
+ * An explicit `agyPath` always wins and is returned verbatim, so a deliberate
+ * override is never silently replaced by a found copy. With no config the
+ * candidates are probed and the first existing file wins; a bare command name
+ * is returned last so PATH resolution still gets its chance.
+ */
+function resolveAgy(configured) {
+  const explicit = configured?.trim()
+  if (explicit) return explicit
+  for (const candidate of agyCandidates()) {
+    // A bare name is a PATH lookup, not a file to stat.
+    if (!candidate.includes(sep) && !candidate.includes('/')) return candidate
+    try {
+      if (statSync(candidate).isFile()) return candidate
+    } catch {
+      // Not here; try the next location.
+    }
+  }
+  return null
+}
+
+/** Explain a missing binary with the paths already searched. */
+function missingAgyMessage() {
+  const tried = agyCandidates()
+    .filter((c) => c.includes(sep) || c.includes('/'))
+    .map((c) => `  - ${c}`)
+    .join('\n')
+  return 'agy 未找到。请在插件配置里填写 agyPath（Antigravity CLI 的完整路径）。已尝试：\n' + tried
+}
+
+/**
+ * One `agy acp` stdio connection framed as newline-delimited JSON-RPC.
+ *
+ * The agent speaks first on stdout only; every frame the panel needs arrives as
+ * a `session/update` notification or a `session/request_permission` request.
+ */
+class AgyConnection {
+  constructor(config, emit) {
+    this.config = config
+    this.emit = emit
+    this.nextId = 1
+    this.pending = new Map()
+    this.buffer = ''
+    this.child = null
+    this.sessionId = null
+    this.ready = null
+    this.closed = false
+    /** Text of the reply being assembled for the current turn. */
+    this.lastAssistantText = ''
+    /** Latest context-window reading reported by the agent. */
+    this.lastUsage = null
+    /** Title the agent gave the bound conversation, when it reported one. */
+    this.lastTitle = ''
+    /** Agent identity reported at handshake, e.g. name and version. */
+    this.agentInfo = null
+    /** Transcript captured while `session/load` replays a stored conversation. */
+    this.replay = null
+    /** True only while a replay is being captured. */
+    this.replaying = false
+    /** Serializes turns: agy handles one prompt at a time per session. */
+    this.queue = Promise.resolve()
+    /** Session id currently executing a prompt turn inside this connection. */
+    this.busySessionId = null
+  }
+
+  /** Start the process and complete the ACP handshake. Idempotent once ready. */
+  async start() {
+    if (this.ready !== null) return this.ready
+    this.ready = this.#boot()
+    try {
+      await this.ready
+    } catch (error) {
+      this.ready = null
+      throw error
+    }
+    return this.ready
+  }
+
+  async #boot() {
+    /*
+     * Resolve the binary instead of demanding an absolute path.
+     *
+     * A published plugin must work on a machine that never saw the author's
+     * profile: an empty config resolves `agy` from PATH, and the usual install
+     * locations are tried next. Only when all of those miss is the reader told
+     * to set `agyPath` — and the message names the places already searched, so
+     * the fix is obvious rather than a guess.
+     */
+    const agy = resolveAgy(this.config.agyPath)
+    if (agy === null) throw new Error(missingAgyMessage())
+
+    this.emit({ type: 'starting' })
+    const child = spawn(agy, childArgs(this.config), {
+      cwd: this.config.cwd?.trim() || process.cwd(),
+      env: childEnv(this.config),
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    })
+    this.child = child
+
+    child.on('error', (error) => this.#fail(error))
+    child.on('exit', (code) => {
+      if (!this.closed) this.#fail(new Error(`agy exited with code ${code}`))
+    })
+    child.stderr.on('data', (chunk) => {
+      const text = chunk.toString('utf8')
+      const line = text.trim().split('\n').pop() ?? ''
+      if (line) this.emit({ type: 'log', text: line.slice(0, 400) })
+    })
+    child.stdout.on('data', (chunk) => this.#ingest(chunk))
+
+    const init = await this.#request('initialize', {
+      protocolVersion: 1,
+      clientCapabilities: {},
+    })
+    // Remember what the agent says about itself; the panel shows the version
+    // and the input capabilities it advertised (image in, audio not).
+    this.agentInfo = {
+      name: init?.agentInfo?.name ?? 'agy',
+      version: init?.agentInfo?.version ?? '',
+      image: init?.agentCapabilities?.promptCapabilities?.image === true,
+      audio: init?.agentCapabilities?.promptCapabilities?.audio === true,
+      embeddedContext: init?.agentCapabilities?.promptCapabilities?.embeddedContext === true,
+    }
+    this.emit({
+      type: 'log',
+      text: `agy ${init?.agentInfo?.version ?? '?'} ready`,
+    })
+    return init
+  }
+
+  /**
+   * List the conversations this agy store already holds, newest first.
+   *
+   * ACP reports only id/title/cwd/updatedAt, so the summary database beside it
+   * is read (read-only) to learn each conversation's run state and workspace.
+   * When that database is unavailable the list still works, just without the
+   * extra columns.
+   */
+  async listSessions() {
+    await this.start()
+    const response = await this.#request('session/list', {})
+    const rows = Array.isArray(response?.sessions) ? response.sessions : []
+    const extra = readSummaryExtras(this.config)
+    return rows
+      .map((row) => {
+        const meta = extra.get(row.sessionId) ?? {}
+        const title = (typeof row.title === 'string' && row.title.trim() !== '')
+          ? row.title.trim()
+          : (typeof meta.title === 'string' && meta.title.trim() !== '' ? meta.title.trim() : row.sessionId)
+        const workspace = meta.workspace || workspaceFromPath(row.cwd)
+        const observed = meta.running === true || row.sessionId === this.busySessionId
+        return {
+          sessionId: row.sessionId,
+          title,
+          cwd: row.cwd ?? '',
+          updatedAt: row.updatedAt ?? '',
+          running: markRunning(row.sessionId, observed),
+          workspace,
+          steps: meta.steps ?? 0,
+        }
+      })
+      .sort((a, b) => {
+        // A running conversation sorts first: that is the one being watched.
+        if (a.running !== b.running) return a.running ? -1 : 1
+        return String(b.updatedAt).localeCompare(String(a.updatedAt))
+      })
+  }
+
+  /**
+   * Adopt one conversation, creating a fresh one when `sessionId` is absent.
+   *
+   * A resumed conversation keeps its history on the agent side, so the panel
+   * continues an existing Antigravity thread rather than starting over.
+   */
+  async useSession(sessionId) {
+    await this.start()
+    const cwd = this.config.cwd?.trim() || process.cwd()
+    const target = sessionId?.trim()
+    const response = target
+      ? await this.#request('session/resume', { sessionId: target, cwd, mcpServers: [] })
+      : await this.#request('session/new', { cwd, mcpServers: [] })
+    const adopted = response?.sessionId ?? target
+    if (adopted === undefined || adopted === null) throw new Error('agy returned no session id')
+    if (this.sessionId !== adopted) {
+      // Clear stale metadata from the previous conversation so /live and /state
+      // never paint an old title or token count onto a fresh conversation.
+      this.lastTitle = ''
+      this.lastUsage = null
+    }
+    this.sessionId = adopted
+    invalidateSessions()
+    this.emit({ type: 'session', sessionId: adopted, resumed: target !== undefined })
+    return adopted
+  }
+
+  /**
+   * Load an existing conversation and replay its transcript.
+   *
+   * `session/load` re-sends the stored turns as ordinary `session/update`
+   * notifications, so the replay is captured into a transcript instead of
+   * being forwarded as if it were live output.
+   */
+  async loadHistory(sessionId) {
+    await this.start()
+    const cwd = this.config.cwd?.trim() || process.cwd()
+    this.replay = []
+    this.replaying = true
+    try {
+      const response = await this.#request('session/load', {
+        sessionId,
+        cwd,
+        mcpServers: [],
+      })
+      this.sessionId = response?.sessionId ?? sessionId
+    } finally {
+      this.replaying = false
+    }
+    const transcript = this.replay
+    this.replay = null
+    this.emit({ type: 'session', sessionId: this.sessionId, resumed: true })
+    return transcript
+  }
+
+  /** Adopt a session if none is bound yet. */
+  async #ensureSession() {
+    if (this.sessionId !== null) return this.sessionId
+    return this.useSession(undefined)
+  }
+
+  #ingest(chunk) {
+    this.buffer += chunk.toString('utf8')
+    let index
+    while ((index = this.buffer.indexOf('\n')) >= 0) {
+      const line = this.buffer.slice(0, index).trim()
+      this.buffer = this.buffer.slice(index + 1)
+      if (!line) continue
+      let frame
+      try {
+        frame = JSON.parse(line)
+      } catch {
+        continue
+      }
+      this.#route(frame)
+    }
+  }
+
+  #route(frame) {
+    if (frame.method === 'session/update') {
+      this.#update(frame.params)
+      return
+    }
+    if (frame.method === 'session/request_permission') {
+      this.#permission(frame)
+      return
+    }
+    if (frame.id !== undefined && this.pending.has(frame.id)) {
+      const { resolve, reject } = this.pending.get(frame.id)
+      this.pending.delete(frame.id)
+      if (frame.error) reject(new Error(frame.error.message ?? 'agy request failed'))
+      else resolve(frame.result)
+    }
+  }
+
+  #update(params) {
+    const update = params?.update
+    if (update === null || typeof update !== 'object') return
+    const kind = update.sessionUpdate
+
+    // A replayed transcript is captured, not forwarded: the panel renders it as
+    // history in one pass, and live subscribers must not see old turns arrive
+    // as new output.
+    if (this.replaying === true && this.replay !== null) {
+      const record = this.#replayRecord(kind, update)
+      if (record !== null) this.replay.push(record)
+      return
+    }
+
+    if (kind === 'agent_message_chunk') {
+      const text = contentText(update.content)
+      if (text) {
+        this.lastAssistantText += text
+        this.emit({ type: 'chunk', text })
+      }
+      return
+    }
+    // Current agy (1.5.23) sends no thought chunks, but the field exists in the
+    // protocol; forwarding it costs nothing and shows up if upstream adds it.
+    if (kind === 'agent_thought_chunk') {
+      const text = contentText(update.content)
+      if (text) this.emit({ type: 'thought', text })
+      return
+    }
+    if (kind === 'tool_call' || kind === 'tool_call_update') {
+      this.emit({
+        type: 'tool',
+        id: update.toolCallId ?? randomUUID(),
+        title: update.title ?? update.name ?? 'tool',
+        detail: update.rawInput ?? update.args ?? null,
+        status: update.status ?? (kind === 'tool_call' ? 'pending' : 'completed'),
+      })
+      return
+    }
+    if (kind === 'usage_update') {
+      // `used` / `size` are the live context window, not a turn total.
+      this.lastUsage = { used: update.used ?? 0, size: update.size ?? 0 }
+      this.emit({ type: 'usage', ...this.lastUsage })
+      return
+    }
+    if (kind === 'session_info_update') {
+      this.lastTitle = update.title ?? ''
+      this.emit({ type: 'title', title: this.lastTitle })
+    }
+  }
+
+  /**
+   * Turn one replayed update into a transcript row.
+   *
+   * The agent replays both sides as chunks, so consecutive chunks of the same
+   * speaker are merged later by the panel; here a row keeps only what it needs.
+   */
+  #replayRecord(kind, update) {
+    if (kind === 'user_message_chunk') {
+      const text = contentText(update.content)
+      return text ? { role: 'user', text } : null
+    }
+    if (kind === 'agent_message_chunk') {
+      const text = contentText(update.content)
+      return text ? { role: 'agent', text } : null
+    }
+    if (kind === 'agent_thought_chunk') {
+      const text = contentText(update.content)
+      return text ? { role: 'thought', text } : null
+    }
+    if (kind === 'tool_call' || kind === 'tool_call_update') {
+      return {
+        role: 'tool',
+        id: update.toolCallId ?? randomUUID(),
+        title: update.title ?? update.name ?? 'tool',
+        detail: update.rawInput ?? update.args ?? null,
+        status: update.status ?? (kind === 'tool_call' ? 'pending' : 'completed'),
+      }
+    }
+    return null
+  }
+
+  /**
+   * Surface a permission request to the panel and wait for its decision.
+   *
+   * The panel is outside a model turn, so `ctx.approval` cannot be used here.
+   * The request is answered inline instead; an unanswered request fails closed
+   * when its turn is abandoned.
+   *
+   * `allow_once` always wins over `allow_always`: a standing grant must never
+   * ride on a click the user made for one command.
+   */
+  #permission(frame) {
+    const requestId = randomUUID()
+    const tool = frame.params?.toolCall ?? {}
+    const options = frame.params?.options ?? []
+    const allowOnce = options.find((option) => option.kind === 'allow_once')
+    const allowAlways = options.find((option) => option.kind === 'allow_always')
+    const allow = allowOnce ?? allowAlways
+    const deny = options.find((option) => option.kind === 'reject_once')
+      ?? options.find((option) => option.kind === 'reject_always')
+    this.emit({
+      type: 'permission',
+      requestId,
+      title: tool.title ?? tool.name ?? 'Permission required',
+      detail: tool.rawInput ?? tool.args ?? null,
+      allowLabel: allowOnce !== undefined ? 'Allow once' : 'Always allow',
+      standing: allowOnce === undefined && allowAlways !== undefined,
+    })
+    this.pendingPermissions ??= new Map()
+    this.pendingPermissions.set(requestId, { frame, allow, deny })
+  }
+
+  /** Answer one pending permission request from the panel. */
+  answerPermission(requestId, decision) {
+    const entry = this.pendingPermissions?.get(requestId)
+    if (entry === undefined) return false
+    this.pendingPermissions.delete(requestId)
+    const chosen = decision === 'allow' ? entry.allow : entry.deny
+    this.emit({
+      type: 'permission-resolved',
+      requestId,
+      decision: decision === 'allow' ? 'allowed' : 'denied',
+    })
+    if (chosen === undefined) {
+      this.#write({
+        jsonrpc: '2.0',
+        id: entry.frame.id,
+        result: { outcome: { outcome: 'cancelled' } },
+      })
+      return true
+    }
+    this.#write({
+      jsonrpc: '2.0',
+      id: entry.frame.id,
+      result: { outcome: { outcome: 'selected', optionId: chosen.optionId } },
+    })
+    return true
+  }
+
+  /**
+   * Send one prompt and resolve when the turn settles.
+   *
+   * Turns are serialized: agy rejects a second prompt while one is running, and
+   * both the panel and the tool can arrive concurrently.
+   */
+  async prompt(text) {
+    const turn = this.queue.then(() => this.#runTurn(text))
+    // A failed turn must not poison the queue for the next caller.
+    this.queue = turn.catch(() => undefined)
+    return turn
+  }
+
+  async #runTurn(text) {
+    const sessionId = await this.#ensureSession()
+    // A reply is assembled from the chunks of exactly one turn; resetting here
+    // keeps the tool path and the panel path from sharing a stale transcript.
+    this.lastAssistantText = ''
+    this.busySessionId = sessionId
+    this.emit({ type: 'turn-start', sessionId })
+    try {
+      const result = await this.#request('session/prompt', {
+        sessionId,
+        prompt: [{ type: 'text', text }],
+      }, TURN_TIMEOUT_MS)
+      invalidateSessions()
+      this.emit({
+        type: 'turn-end',
+        stopReason: result?.stopReason ?? 'end_turn',
+        usage: result?.usage ?? null,
+      })
+      return result
+    } catch (error) {
+      this.emit({ type: 'turn-end', stopReason: 'error', error: String(error?.message ?? error) })
+      throw error
+    } finally {
+      this.busySessionId = null
+    }
+  }
+
+  /**
+   * Cancel the turn currently running, if any.
+   *
+   * `session/cancel` is a notification: the agent answers by settling the
+   * in-flight `session/prompt` with `stopReason: "cancelled"`, so this only
+   * asks and reports whether there was anything to ask about.
+   */
+  cancelTurn() {
+    const sessionId = this.busySessionId
+    if (sessionId === null) return false
+    this.#write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } })
+    this.emit({ type: 'cancel-requested', sessionId })
+    return true
+  }
+
+  #write(frame) {
+    if (this.child === null || this.child.stdin.destroyed) return
+    this.child.stdin.write(JSON.stringify(frame) + '\n')
+  }
+
+  /**
+   * Send one JSON-RPC request and await its reply.
+   *
+   * Every request carries a deadline: a child that accepts a frame and then
+   * wedges (or dies without flushing its stdio) would otherwise leave the
+   * caller — a route handler or the `agy_ask` tool — awaiting a promise that
+   * can never settle, with no error for the user to act on.
+   */
+  #request(method, params, timeoutMs = REQUEST_TIMEOUT_MS) {
+    const id = this.nextId++
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (!this.pending.delete(id)) return
+        reject(new Error(`${method} timed out after ${Math.round(timeoutMs / 1000)}s`))
+      }, timeoutMs)
+      // Do not hold the event loop open for the sole purpose of this deadline.
+      timer.unref?.()
+      this.pending.set(id, {
+        resolve: (value) => { clearTimeout(timer); resolve(value) },
+        reject: (error) => { clearTimeout(timer); reject(error) },
+      })
+      this.#write({ jsonrpc: '2.0', id, method, params })
+    })
+  }
+
+  /**
+   * Tear the child down and fail every waiter.
+   *
+   * The child must be killed here, not merely forgotten: leaving the reference
+   * in place meant each crash spawned a second `agy` on the next request while
+   * the orphan kept its model session and stdio pipes alive.
+   */
+  #fail(error) {
+    const message = String(error?.message ?? error)
+    this.emit({ type: 'fatal', message })
+    for (const { reject } of this.pending.values()) reject(new Error(message))
+    this.pending.clear()
+    if (this.child !== null) {
+      try {
+        this.child.kill()
+      } catch {
+        // A child that already exited needs no second kill.
+      }
+      this.child = null
+    }
+    this.buffer = ''
+    this.sessionId = null
+    this.ready = null
+    this.busySessionId = null
+  }
+
+  /** Terminate the child and drop every pending request. */
+  dispose() {
+    this.closed = true
+    if (this.child !== null) {
+      try {
+        this.child.kill()
+      } catch {
+        // A child that already exited needs no cleanup.
+      }
+      this.child = null
+    }
+    for (const { reject } of this.pending.values()) reject(new Error('agy connection disposed'))
+    this.pending.clear()
+    this.pendingPermissions?.clear()
+  }
+}
+
+/**
+ * Sessions recently observed as running, keyed by conversation id.
+ *
+ * The desktop app commits an idle summary between steps, so a single read can
+ * miss an actively running conversation. Remembering the last observation for a
+ * short window keeps the running banner steady instead of flickering.
+ */
+/*
+ * Cached conversation list.
+ *
+ * `session/list` makes agy scan its own store, which took ~90 s on a machine
+ * with 352 conversations — far too long to block a panel open on. The rows are
+ * cached, so only the first call after a cold boot pays that cost; the panel
+ * paints from cache immediately and refreshes in the background.
+ */
+const sessionCache = { rows: null, at: 0 }
+const SESSION_CACHE_MS = 15000
+
+/**
+ * Persist the conversation list beside the preferences.
+ *
+ * The cold `session/list` costs about 90 s on a large store, so paying it on
+ * every restart would make the plugin feel broken. Writing the rows to disk
+ * lets the next boot paint immediately and refresh in the background.
+ */
+function sessionCacheFile(config) {
+  const base = config.dataDir?.trim() || join(homedir(), '.dsh', 'dsh2agy')
+  return join(base, 'sessions.json')
+}
+
+function readSessionCache(config) {
+  try {
+    const file = sessionCacheFile(config)
+    if (!existsSync(file)) return null
+    const parsed = JSON.parse(readFileSync(file, 'utf8'))
+    if (!Array.isArray(parsed?.rows)) return null
+    return { rows: parsed.rows, at: Number(parsed.at) || 0 }
+  } catch {
+    return null
+  }
+}
+
+function writeSessionCache(config, rows) {
+  try {
+    const file = sessionCacheFile(config)
+    mkdirSync(dirname(file), { recursive: true })
+    const temp = `${file}.tmp`
+    writeFileSync(temp, JSON.stringify({ at: Date.now(), rows }), 'utf8')
+    renameSync(temp, file)
+  } catch {
+    // A cache that cannot be written only costs a future cold read.
+  }
+}
+
+/** One in-flight refresh at a time: concurrent opens join the same fetch. */
+let sessionRefresh = null
+
+/**
+ * Return the conversation list, refreshing behind a stale copy.
+ *
+ * A cold `session/list` costs about a minute and a half on a large store, so the
+ * reader must never wait for one if any rows are already known. The contract is
+ * stale-while-revalidate: return what we have immediately, and kick a refresh
+ * that the next read will see. Only a truly empty cache blocks.
+ */
+async function cachedSessions(agent, config) {
+  if (sessionCache.rows === null) {
+    const stored = readSessionCache(config)
+    if (stored !== null) {
+      sessionCache.rows = stored.rows
+      sessionCache.at = stored.at
+    }
+  }
+
+  const refresh = () => {
+    if (sessionRefresh !== null) return sessionRefresh
+    sessionRefresh = agent.listSessions().then((rows) => {
+      sessionCache.rows = rows
+      sessionCache.at = Date.now()
+      writeSessionCache(config, rows)
+      return rows
+    }).finally(() => {
+      sessionRefresh = null
+    })
+    // A background refresh nobody awaits must not surface as an unhandled
+    // rejection; the next read will retry.
+    sessionRefresh.catch(() => undefined)
+    return sessionRefresh
+  }
+
+  if (sessionCache.rows !== null) {
+    const fresh = Date.now() - sessionCache.at < SESSION_CACHE_MS
+    if (!fresh) {
+      // Serve stale now, refresh for later. Never make the reader wait on it.
+      refresh()
+    }
+    return sessionCache.rows
+  }
+
+  // Nothing cached at all: this one has to block, because an empty list would
+  // read as "you have no conversations" rather than "still loading".
+  try {
+    return await refresh()
+  } catch (error) {
+    if (sessionCache.rows !== null) return sessionCache.rows
+    throw error
+  }
+}
+
+/** Drop the cache so the next read reflects a changed conversation. */
+function invalidateSessions() {
+  sessionCache.rows = null
+  sessionCache.at = 0
+}
+
+/** Forget both the memory and disk copies; the next read refetches. */
+function dropSessionCache(config) {
+  invalidateSessions()
+  try {
+    const file = sessionCacheFile(config)
+    if (existsSync(file)) rmSync(file, { force: true })
+  } catch {
+    // A cache file that cannot be removed is only a stale hint.
+  }
+}
+
+const runningMemory = new Map()
+const RUNNING_MEMORY_MS = 30000
+
+/** Record one observation and report whether the session counts as running now. */
+function markRunning(sessionId, observed) {
+  const now = Date.now()
+  if (observed) {
+    runningMemory.set(sessionId, now)
+    return true
+  }
+  const seen = runningMemory.get(sessionId)
+  if (seen !== undefined && now - seen < RUNNING_MEMORY_MS) return true
+  if (seen !== undefined) runningMemory.delete(sessionId)
+  return false
+}
+
+/** Normalize a file URI or filesystem path into a recognizable folder name. */
+function workspaceFromPath(raw) {
+  if (typeof raw !== 'string' || raw.trim() === '') return ''
+  let path = raw.trim()
+  if (path.startsWith('file://')) path = path.slice('file://'.length)
+  try {
+    path = decodeURIComponent(path)
+  } catch {
+    // A malformed escape is not worth failing the whole listing over.
+  }
+  path = path.replace(/\\/g, '/')
+  if (/\/\.dsh\/agy-link\//i.test(path)) return ''
+  const parts = path.replace(/^\/+/, '').split('/').filter((part) => part !== '')
+  if (parts.length === 0) return ''
+  if (/^wsl/i.test(parts[0]) && parts.length > 1) return parts[parts.length - 1]
+  return parts[parts.length - 1] || parts[0]
+}
+
+/**
+ * Turn a stored `workspace_uris` JSON array into a display folder name.
+ *
+ * Skips internal `.dsh/agy-link/*` helper directories so real project folders
+ * win over bridge scratch paths.
+ */
+function workspaceLabel(raw) {
+  if (typeof raw !== 'string' || raw.trim() === '') return ''
+  let list
+  try {
+    list = JSON.parse(raw)
+  } catch {
+    return workspaceFromPath(raw)
+  }
+  if (!Array.isArray(list) || list.length === 0) return ''
+  for (const entry of list) {
+    const label = workspaceFromPath(String(entry))
+    if (label !== '') return label
+  }
+  return ''
+}
+
+/**
+ * Read run state, title, and workspace from the summary database beside the agent store.
+ *
+ * The file is opened read-only and every failure degrades to an empty map: the
+ * conversation list must survive a locked, missing, or schema-changed database.
+ */
+function readSummaryExtras(config) {
+  const extras = new Map()
+  try {
+    const geminiDir = config.geminiDir?.trim()
+      || join(config.accountHome?.trim() || homedir(), '.gemini')
+    const appData = config.appDataDir?.trim() || 'antigravity'
+    const file = join(geminiDir, appData, 'conversation_summaries.db')
+    if (!existsSync(file)) return extras
+
+    // `node:sqlite` is experimental; the warning would land in the agent log.
+    const { DatabaseSync } = require('node:sqlite')
+    const db = new DatabaseSync(file, { readOnly: true })
+    try {
+      const rows = db.prepare(
+        'SELECT conversation_id, title, status, not_fully_idle, step_count, workspace_uris'
+        + ' FROM conversation_summaries',
+      ).all()
+      for (const row of rows) {
+        const status = typeof row.status === 'string' ? row.status : ''
+        extras.set(row.conversation_id, {
+          title: typeof row.title === 'string' ? row.title.trim() : '',
+          running: status === 'CASCADE_RUN_STATUS_RUNNING' || Number(row.not_fully_idle) === 1,
+          workspace: workspaceLabel(row.workspace_uris),
+          steps: Number(row.step_count) || 0,
+        })
+      }
+    } finally {
+      db.close()
+    }
+  } catch {
+    // No sqlite, a different schema, or a locked file: keep the plain list.
+  }
+  return extras
+}
+
+/** Collect currently running conversations from the summary DB plus our own in-flight turn. */
+function collectRunningSessions(config, connection) {
+  const extra = readSummaryExtras(config)
+  const list = []
+  const seen = new Set()
+  for (const [sessionId, meta] of extra.entries()) {
+    const observed = meta.running === true || sessionId === connection?.busySessionId
+    if (markRunning(sessionId, observed)) {
+      seen.add(sessionId)
+      list.push({
+        sessionId,
+        title: meta.title || sessionId.slice(0, 8),
+        workspace: meta.workspace || '',
+        steps: meta.steps || 0,
+      })
+    }
+  }
+  const activeId = connection?.busySessionId
+  if (activeId && !seen.has(activeId)) {
+    markRunning(activeId, true)
+    list.push({
+      sessionId: activeId,
+      title: connection.lastTitle || activeId.slice(0, 8),
+      workspace: workspaceFromPath(config.cwd) || '',
+      steps: 0,
+    })
+  }
+  return list
+}
+
+/** Write one JSON response. */
+function sendJson(res, status, body) {
+  const payload = JSON.stringify(body)
+  res.statusCode = status
+  res.setHeader('content-type', 'application/json; charset=utf-8')
+  res.setHeader('cache-control', 'no-store')
+  res.end(payload)
+}
+
+/** Read a JSON request body under a size ceiling. */
+async function readJson(req, limit = 65536) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > limit) throw new Error('body too large')
+    chunks.push(chunk)
+  }
+  if (chunks.length === 0) return {}
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+}
+
+/**
+ * Persistent view preferences: hidden conversations and collapsed workspaces.
+ *
+ * Stored beside the plugin's own data rather than in the agent's store, because
+ * these are this panel's opinions, not Antigravity's. A missing or corrupt file
+ * degrades to empty sets so the panel always opens.
+ */
+function preferencesFile(config) {
+  const base = config.dataDir?.trim()
+    || join(homedir(), '.dsh', 'dsh2agy')
+  return join(base, 'preferences.json')
+}
+
+/** Read the preference sets, tolerating any failure. */
+function readPreferences(config) {
+  const empty = { hidden: new Set(), collapsed: new Set() }
+  try {
+    const file = preferencesFile(config)
+    if (!existsSync(file)) return empty
+    const parsed = JSON.parse(readFileSync(file, 'utf8'))
+    return {
+      hidden: new Set(Array.isArray(parsed.hidden) ? parsed.hidden.filter((v) => typeof v === 'string') : []),
+      collapsed: new Set(Array.isArray(parsed.collapsed) ? parsed.collapsed.filter((v) => typeof v === 'string') : []),
+    }
+  } catch {
+    return empty
+  }
+}
+
+/** Write the preference sets atomically; a failed write leaves the old file. */
+function writePreferences(config, prefs) {
+  const file = preferencesFile(config)
+  const payload = JSON.stringify({
+    hidden: [...prefs.hidden].sort(),
+    collapsed: [...prefs.collapsed].sort(),
+  }, null, 2)
+  mkdirSync(dirname(file), { recursive: true })
+  const temp = `${file}.tmp`
+  writeFileSync(temp, payload, 'utf8')
+  renameSync(temp, file)
+}
+
+/**
+ * Register the routes and the long-lived agent connection.
+ * @param ctx - Host plugin context.
+ * @param config - row configuration from `cordis.patch.yml`.
+ */
+export function apply(ctx, config = {}) {
+  const settings = {
+    agyPath: typeof config.agyPath === 'string' ? config.agyPath : '',
+    accountHome: typeof config.accountHome === 'string' ? config.accountHome : '',
+    geminiDir: typeof config.geminiDir === 'string' ? config.geminiDir : '',
+    appDataDir: typeof config.appDataDir === 'string' ? config.appDataDir : '',
+    proxyUrl: typeof config.proxyUrl === 'string' ? config.proxyUrl : '',
+    cwd: typeof config.cwd === 'string' ? config.cwd : '',
+    dataDir: typeof config.dataDir === 'string' ? config.dataDir : '',
+  }
+
+  /**
+   * Rolling event log for poll-based clients.
+   *
+   * The phone extension runs inside a WebView whose host bridge cannot carry
+   * SSE or WebSocket, so that surface polls `/live` with a cursor instead. A
+   * bounded ring keeps memory flat while still covering a long turn: a client
+   * that falls behind the window is told to resync rather than silently missing
+   * output.
+   */
+  const EVENT_LOG_LIMIT = 600
+  const eventLog = []
+  let eventSeq = 0
+
+  /** SSE subscribers for the current plugin life. */
+  const subscribers = new Set()
+  const emit = (event) => {
+    eventSeq += 1
+    eventLog.push({ seq: eventSeq, event })
+    if (eventLog.length > EVENT_LOG_LIMIT) eventLog.splice(0, eventLog.length - EVENT_LOG_LIMIT)
+    const payload = `data: ${JSON.stringify(event)}\n\n`
+    for (const res of subscribers) {
+      try {
+        res.write(payload)
+      } catch {
+        subscribers.delete(res)
+      }
+    }
+  }
+
+  let connection = null
+  const ensure = () => {
+    connection ??= new AgyConnection(settings, emit)
+    return connection
+  }
+
+  /**
+   * Poll `conversation_summaries.db` lightly while at least one client is open
+   * so the desktop panel and mobile app notice sessions running in the desktop
+   * Antigravity app without manual refreshes.
+   */
+  let runningTimer = null
+  let lastRunningDigest = ''
+  const pollRunning = (force = false) => {
+    if (subscribers.size === 0) return
+    const list = collectRunningSessions(settings, connection)
+    const digest = JSON.stringify(list)
+    if (force || digest !== lastRunningDigest) {
+      lastRunningDigest = digest
+      emit({ type: 'running-sessions', sessions: list })
+    }
+  }
+  const syncRunningWatcher = () => {
+    if (subscribers.size > 0 && runningTimer === null) {
+      runningTimer = setInterval(() => pollRunning(false), 8000)
+    } else if (subscribers.size === 0 && runningTimer !== null) {
+      clearInterval(runningTimer)
+      runningTimer = null
+      lastRunningDigest = ''
+    }
+  }
+
+  ctx.effect(() => () => {
+    if (runningTimer !== null) {
+      clearInterval(runningTimer)
+      runningTimer = null
+    }
+    connection?.dispose()
+    connection = null
+    for (const res of subscribers) {
+      try {
+        res.end()
+      } catch {
+        // A subscriber that already left needs no teardown.
+      }
+    }
+    subscribers.clear()
+  }, 'dsh2agy: agent process')
+
+  const guard = (req, res) => {
+    const rejection = ctx.connection.requestRejection(req)
+    if (rejection === undefined) return false
+    res.statusCode = rejection
+    res.end()
+    return true
+  }
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/events`,
+    handler: (req, res) => {
+      if (guard(req, res)) return
+      res.statusCode = 200
+      res.setHeader('content-type', 'text/event-stream; charset=utf-8')
+      res.setHeader('cache-control', 'no-store')
+      res.setHeader('connection', 'keep-alive')
+      res.write(': connected\n\n')
+      subscribers.add(res)
+      syncRunningWatcher()
+      // Send initial running-session snapshot immediately to the new client.
+      try {
+        const list = collectRunningSessions(settings, connection)
+        lastRunningDigest = JSON.stringify(list)
+        res.write(`data: ${JSON.stringify({ type: 'running-sessions', sessions: list })}\n\n`)
+      } catch {
+        // Ignore initial snapshot errors; stream remains live.
+      }
+      const keepAlive = setInterval(() => {
+        try {
+          res.write(': ping\n\n')
+        } catch {
+          clearInterval(keepAlive)
+          subscribers.delete(res)
+          syncRunningWatcher()
+        }
+      }, 15000)
+      req.on('close', () => {
+        clearInterval(keepAlive)
+        subscribers.delete(res)
+        syncRunningWatcher()
+      })
+    },
+  }), 'dsh2agy: GET events')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/send`,
+    handler: async (req, res) => {
+      if (guard(req, res)) return
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { error: 'method not allowed' })
+        return
+      }
+      let body
+      try {
+        body = await readJson(req)
+      } catch (error) {
+        sendJson(res, 400, { error: String(error?.message ?? error) })
+        return
+      }
+      const text = typeof body.text === 'string' ? body.text.trim() : ''
+      if (text === '') {
+        sendJson(res, 400, { error: 'text is required' })
+        return
+      }
+      try {
+        const agent = ensure()
+        if (body.newSession === true) {
+          await agent.useSession(undefined)
+        } else if (typeof body.sessionId === 'string' && body.sessionId.trim() !== ''
+          && agent.sessionId !== body.sessionId.trim()) {
+          await agent.useSession(body.sessionId.trim())
+        }
+        void agent.prompt(text).catch(() => {
+          // The turn already reported its failure over the event stream.
+        })
+        sendJson(res, 202, { accepted: true, sessionId: agent.sessionId })
+      } catch (error) {
+        sendJson(res, 502, { error: String(error?.message ?? error) })
+      }
+    },
+  }), 'dsh2agy: POST send')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/permission`,
+    handler: async (req, res) => {
+      if (guard(req, res)) return
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { error: 'method not allowed' })
+        return
+      }
+      let body
+      try {
+        body = await readJson(req)
+      } catch (error) {
+        sendJson(res, 400, { error: String(error?.message ?? error) })
+        return
+      }
+      // The panel is the only party that may answer: an unknown id is a miss,
+      // never a silent allow.
+      const answered = connection?.answerPermission(body.requestId, body.decision) ?? false
+      sendJson(res, answered ? 200 : 404, { answered })
+    },
+  }), 'dsh2agy: POST permission')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/state`,
+    handler: (req, res) => {
+      if (guard(req, res)) return
+      const runningSessions = collectRunningSessions(settings, connection)
+      sendJson(res, 200, {
+        running: connection?.sessionId !== null,
+        busy: connection?.busySessionId !== null,
+        sessionId: connection?.sessionId ?? null,
+        agyPath: settings.agyPath,
+        usage: connection?.lastUsage ?? null,
+        title: connection?.lastTitle ?? '',
+        agent: connection?.agentInfo ?? null,
+        version: BUNDLE_VERSION,
+        runningSessions,
+      })
+    },
+  }), 'dsh2agy: GET state')
+
+  /**
+   * Poll endpoint for surfaces that cannot open an SSE stream.
+   *
+   * Returns the same state snapshot plus every event after the caller's cursor.
+   * `resync: true` means the cursor fell out of the ring buffer, so the client
+   * should drop its transcript and reload rather than render a gap.
+   */
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/live`,
+    handler: (req, res) => {
+      if (guard(req, res)) return
+      const requestUrl = new URL(String(req.url ?? '/'), 'http://localhost')
+      const rawCursor = Number(requestUrl.searchParams.get('cursor'))
+      const cursor = Number.isFinite(rawCursor) && rawCursor > 0 ? Math.floor(rawCursor) : 0
+
+      let resync = false
+      let events = []
+      if (cursor === 0) {
+        // A fresh client starts at the head: it has no transcript to reconcile.
+        events = []
+      } else if (eventLog.length > 0 && cursor < eventLog[0].seq - 1) {
+        resync = true
+      } else {
+        events = eventLog.filter((entry) => entry.seq > cursor).map((entry) => entry.event)
+      }
+
+      sendJson(res, 200, {
+        cursor: eventSeq,
+        events,
+        resync,
+        version: BUNDLE_VERSION,
+        running: connection?.sessionId !== null,
+        busy: connection?.busySessionId !== null,
+        sessionId: connection?.sessionId ?? null,
+        usage: connection?.lastUsage ?? null,
+        title: connection?.lastTitle ?? '',
+        agent: connection?.agentInfo ?? null,
+        runningSessions: collectRunningSessions(settings, connection),
+      })
+    },
+  }), 'dsh2agy: GET live')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/cancel`,
+    handler: (req, res) => {
+      if (guard(req, res)) return
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { error: 'method not allowed' })
+        return
+      }
+      // A turn that already finished is a miss, not a failure.
+      const cancelled = connection?.cancelTurn() ?? false
+      sendJson(res, cancelled ? 200 : 409, { cancelled })
+    },
+  }), 'dsh2agy: POST cancel')
+
+  // The conversation picker: what agy already holds, plus which one is bound.
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/sessions`,
+    handler: async (req, res) => {
+      if (guard(req, res)) return
+      try {
+        const agent = ensure()
+        const all = await cachedSessions(agent, settings)
+        const prefs = readPreferences(settings)
+        // Hidden conversations stay out of the working list but keep flowing
+        // through the "hidden" array so the panel can offer a restore list.
+        const sessions = all.map((row) => ({
+          ...row,
+          hidden: prefs.hidden.has(row.sessionId),
+        }))
+        const visible = sessions.filter((row) => row.hidden !== true)
+        /*
+         * Query options are read before they are used: `limit` decides how many
+         * rows survive into the grouped payload below.
+         *
+         * The phone's request bridge fails on large bodies, and a 350-row list
+         * is ~56 KB. `limit=N` keeps only the newest N conversations and
+         * reports the true total so the drawer can say how many were left out.
+         */
+        const reqUrl = new URL(String(req.url ?? '/'), 'http://localhost')
+        const slimOnly = reqUrl.searchParams.get('slim') === '1'
+        const rawLimit = Number(reqUrl.searchParams.get('limit'))
+        const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 0
+        /*
+         * Trim to the newest N before grouping, so the phone pulls a body it
+         * can actually receive. A conversation that is running is always kept:
+         * dropping it would hide exactly the thing the banner is telling the
+         * reader about.
+         */
+        let windowed = visible
+        if (limit > 0 && visible.length > limit) {
+          const keep = visible.filter((row) => row.running === true)
+          const rest = visible.filter((row) => row.running !== true).slice(0, Math.max(limit - keep.length, 0))
+          windowed = [...keep, ...rest]
+        }
+        // Group by workspace so the panel can show folders instead of one list.
+        const groups = []
+        const index = new Map()
+        for (const row of windowed) {
+          const key = row.workspace || ''
+          if (!index.has(key)) {
+            index.set(key, {
+              workspace: key,
+              running: 0,
+              latestAt: row.updatedAt || '',
+              sessions: [],
+            })
+            groups.push(index.get(key))
+          }
+          const group = index.get(key)
+          if (row.running) group.running += 1
+          if (String(row.updatedAt || '').localeCompare(String(group.latestAt || '')) > 0) {
+            group.latestAt = row.updatedAt
+          }
+          group.sessions.push(row)
+        }
+        groups.sort((a, b) => {
+          // Unassigned ("") workspace always goes last unless it is running.
+          if ((a.running > 0) !== (b.running > 0)) return a.running > 0 ? -1 : 1
+          if ((a.workspace === '') !== (b.workspace === '')) return a.workspace === '' ? 1 : -1
+          return String(b.latestAt).localeCompare(String(a.latestAt))
+        })
+        const runningSessions = visible
+          .filter((row) => row.running)
+          .map((row) => ({
+            sessionId: row.sessionId,
+            title: row.title,
+            workspace: row.workspace,
+            steps: row.steps,
+          }))
+        /*
+         * One copy of each row, not three.
+         *
+         * `sessions` already carries the `hidden` flag, and `visible` /
+         * `hidden` were the same objects again — on the phone that tripled the
+         * payload for no gain, and every request crosses the desktop bridge.
+         * `cwd` is dropped too: `workspace` is the same information, formatted.
+         */
+        /*
+         * Rows inside a group already know their workspace from the group key,
+         * so repeating it 350 times only bloats the payload the phone has to
+         * pull across its request bridge.
+         */
+        const slim = (row, withWorkspace) => ({
+          sessionId: row.sessionId,
+          title: row.title,
+          ...(withWorkspace ? { workspace: row.workspace } : {}),
+          steps: row.steps,
+          updatedAt: row.updatedAt,
+          running: row.running === true,
+          hidden: row.hidden === true,
+        })
+        /*
+         * `groups` already carries every row, so sending `sessions` as well
+         * doubles the payload. With 350+ conversations that reached 126 KB,
+         * which the phone's request bridge failed on. `slim=1` asks for the
+         * grouped form only; the desktop panel still gets both.
+         */
+        const grouped = groups.map((group) => ({
+          workspace: group.workspace,
+          running: group.running,
+          latestAt: group.latestAt,
+          // The group key is the workspace; repeating it per row is dead weight.
+          sessions: (group.sessions ?? []).map((row) => slim(row, false)),
+        }))
+        const hiddenRows = sessions.filter((row) => row.hidden === true)
+        const body = {
+          groups: grouped,
+          hidden: hiddenRows.map((row) => slim(row, true)),
+          hiddenIds: hiddenRows.map((row) => row.sessionId),
+          collapsed: [...prefs.collapsed],
+          current: agent.sessionId,
+          running: runningSessions.length,
+          runningSessions,
+          version: BUNDLE_VERSION,
+          totalSessions: visible.length,
+          shownSessions: windowed.length,
+        }
+        if (!slimOnly) body.sessions = sessions.map((row) => slim(row, true))
+        sendJson(res, 200, body)
+      } catch (error) {
+        sendJson(res, 502, { error: String(error?.message ?? error) })
+      }
+    },
+  }), 'dsh2agy: GET sessions')
+
+  /**
+   * Update one view preference: hide/show a conversation, or collapse/expand a
+   * workspace group. Both are the panel's own state, so a single route covers
+   * them and either surface (desktop or phone) sees the change immediately.
+   */
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/preferences`,
+    handler: async (req, res) => {
+      if (guard(req, res)) return
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { error: 'method not allowed' })
+        return
+      }
+      let body
+      try {
+        body = await readJson(req)
+      } catch (error) {
+        sendJson(res, 400, { error: String(error?.message ?? error) })
+        return
+      }
+      const action = typeof body.action === 'string' ? body.action : ''
+      const target = typeof body.target === 'string' ? body.target.trim() : ''
+      const prefs = readPreferences(settings)
+      if (action === 'hide' && target !== '') {
+        prefs.hidden.add(target)
+      } else if (action === 'show' && target !== '') {
+        prefs.hidden.delete(target)
+      } else if (action === 'collapse' && target !== '') {
+        prefs.collapsed.add(target)
+      } else if (action === 'expand' && target !== '') {
+        prefs.collapsed.delete(target)
+      } else if (action === 'show-all') {
+        prefs.hidden.clear()
+      } else {
+        sendJson(res, 400, { error: 'unknown action' })
+        return
+      }
+      try {
+        writePreferences(settings, prefs)
+      dropSessionCache(settings)
+      } catch (error) {
+        sendJson(res, 500, { error: String(error?.message ?? error) })
+        return
+      }
+      sendJson(res, 200, {
+        hidden: [...prefs.hidden].sort(),
+        collapsed: [...prefs.collapsed].sort(),
+      })
+    },
+  }), 'dsh2agy: POST preferences')
+
+  // Adopt one conversation, or start a new one when the body names none.
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/session`,
+    handler: async (req, res) => {
+      if (guard(req, res)) return
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { error: 'method not allowed' })
+        return
+      }
+      let body
+      try {
+        body = await readJson(req)
+      } catch (error) {
+        sendJson(res, 400, { error: String(error?.message ?? error) })
+        return
+      }
+      try {
+        const agent = ensure()
+        const sessionId = await agent.useSession(
+          typeof body.sessionId === 'string' ? body.sessionId : undefined,
+        )
+        sendJson(res, 200, { sessionId })
+      } catch (error) {
+        sendJson(res, 502, { error: String(error?.message ?? error) })
+      }
+    },
+  }), 'dsh2agy: POST session')
+
+  // Replay a stored conversation as history rows.
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/history`,
+    handler: async (req, res) => {
+      if (guard(req, res)) return
+      const requestUrl = new URL(String(req.url ?? '/'), 'http://localhost')
+      const sessionId = requestUrl.searchParams.get('sessionId')
+      if (sessionId === null || sessionId === '') {
+        sendJson(res, 400, { error: 'sessionId is required' })
+        return
+      }
+      try {
+        const agent = ensure()
+        const all = await agent.loadHistory(sessionId)
+        /*
+         * A long conversation can be hundreds of KB, which the phone's request
+         * bridge will not deliver. `tail=N` returns only the newest N rows plus
+         * the total, so the caller knows there is more behind them.
+         */
+        const rawTail = Number(new URL(String(req.url ?? '/'), 'http://localhost')
+          .searchParams.get('tail'))
+        const tail = Number.isFinite(rawTail) && rawTail > 0 ? Math.floor(rawTail) : 0
+        const sliced = tail > 0 && all.length > tail ? all.slice(-tail) : all
+        /*
+         * One agent reply can be tens of KB on its own. A replay is for
+         * orientation, not for reading every old tool dump, so long rows are
+         * clipped; the live turn always arrives in full through /live.
+         */
+        const MAX_ROW = 4000
+        let clipped = false
+        const messages = sliced.map((row) => {
+          if (typeof row.text === 'string' && row.text.length > MAX_ROW) {
+            clipped = true
+            return { ...row, text: row.text.slice(0, MAX_ROW) + '\n\n…（历史较长，已截断）' }
+          }
+          return row
+        })
+        sendJson(res, 200, {
+          sessionId,
+          messages,
+          total: all.length,
+          truncated: messages.length < all.length || clipped,
+        })
+      } catch (error) {
+        sendJson(res, 502, { error: String(error?.message ?? error) })
+      }
+    },
+  }), 'dsh2agy: GET history')
+
+  // One operation, two callers: the model reaches the same agent through this
+  // tool, and the panel reaches it through the routes above. Neither path
+  // rewrites the text, so a request costs the same either way.
+  //
+  // The definition is a plain object rather than `defineTool(...)`: a profile
+  // plugin cannot import `@deepseek-ai/dsh-tools` (it is supplied by the running
+  // Harness, not resolved from the profile's node_modules), and only its schema
+  // sugar is skipped by doing so.
+  if (ctx.tools !== undefined) {
+    ctx.effect(() => ctx.tools.register({
+      name: 'agy_ask',
+      description:
+        'Send one message to the local Antigravity (agy) agent and return its final reply. '
+        + 'Use it when the user asks you to reach their Antigravity session; it is not a model. '
+        + 'The agent may request permission to run a command, which the user answers in the '
+        + 'Antigravity side panel.',
+      parameters: {
+        type: 'object',
+        properties: {
+          text: {
+            type: 'string',
+            description: 'The message to send verbatim. Do not summarise or rewrite the user request.',
+          },
+        },
+        required: ['text'],
+        additionalProperties: false,
+      },
+      output: {
+        schema: { type: 'string' },
+        render: (_args, value) => [{ type: 'text', text: value }],
+      },
+      async execute(args, exec) {
+        const text = typeof args?.text === 'string' ? args.text : ''
+        if (text.trim() === '') throw new Error('text is required')
+        const agent = ensure()
+        const result = await agent.prompt(text)
+        if (exec.signal?.aborted) throw new Error('agy turn cancelled')
+        const stopReason = result?.stopReason ?? 'end_turn'
+        if (stopReason !== 'end_turn') {
+          throw new Error(`agy stopped without finishing (${stopReason})`)
+        }
+        return agent.lastAssistantText.trim() || '(agy returned no text)'
+      },
+    }), 'dsh2agy: agy_ask tool')
+  }
+}
