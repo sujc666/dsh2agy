@@ -804,6 +804,69 @@ async function cachedSessions(agent, config) {
   }
 }
 
+/*
+ * Replayed transcripts, keyed by conversation.
+ *
+ * A single replay cost ~90 s for an 889-message conversation, because
+ * `session/load` makes the agent walk its whole store. Keeping the last replay
+ * lets a reopen answer instantly; the copy is refreshed out of band so a
+ * conversation that grew still catches up.
+ */
+const historyCache = new Map()
+const HISTORY_CACHE_LIMIT = 8
+const HISTORY_CACHE_MS = 120000
+
+/** Read `tail` off a request URL. */
+function tailOf(req) {
+  const raw = Number(new URL(String(req.url ?? '/'), 'http://localhost').searchParams.get('tail'))
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0
+}
+
+/**
+ * Write one replay as the standard history payload.
+ *
+ * A long conversation can be hundreds of KB, which the phone's request bridge
+ * will not deliver, so `tail` keeps only the newest rows and `total` reports
+ * what was left behind. Individual rows are clipped too: a replay is for
+ * orientation, not for re-reading every old tool dump.
+ */
+function sendHistory(res, sessionId, all, tail) {
+  const MAX_ROW = 4000
+  const sliced = tail > 0 && all.length > tail ? all.slice(-tail) : all
+  let clipped = false
+  const messages = sliced.map((row) => {
+    if (typeof row.text === 'string' && row.text.length > MAX_ROW) {
+      clipped = true
+      return { ...row, text: row.text.slice(0, MAX_ROW) + '\n\n…（历史较长，已截断）' }
+    }
+    return row
+  })
+  sendJson(res, 200, {
+    sessionId,
+    messages,
+    total: all.length,
+    truncated: messages.length < all.length || clipped,
+  })
+}
+
+/** Refill one conversation's replay in the background, coalescing callers. */
+function refreshHistory(agent, sessionId) {
+  const entry = historyCache.get(sessionId)
+  if (entry !== undefined && entry.pending !== undefined) return entry.pending
+  const pending = agent.loadHistory(sessionId).then((rows) => {
+    historyCache.set(sessionId, { rows, at: Date.now() })
+    // Keep the map small; the oldest entry is the least likely to be reopened.
+    if (historyCache.size > HISTORY_CACHE_LIMIT) {
+      const oldest = [...historyCache.entries()].sort((a, b) => a[1].at - b[1].at)[0]
+      if (oldest !== undefined) historyCache.delete(oldest[0])
+    }
+    return rows
+  }).catch(() => undefined)
+  if (entry !== undefined) entry.pending = pending
+  else historyCache.set(sessionId, { rows: [], at: 0, pending })
+  return pending
+}
+
 /** Drop the cache so the next read reflects a changed conversation. */
 function invalidateSessions() {
   sessionCache.rows = null
@@ -1494,9 +1557,30 @@ export function apply(ctx, config = {}) {
       }
       try {
         const agent = ensure()
-        const sessionId = await agent.useSession(
-          typeof body.sessionId === 'string' ? body.sessionId : undefined,
-        )
+        const target = typeof body.sessionId === 'string' ? body.sessionId : undefined
+        /*
+         * Adopt asynchronously and answer immediately.
+         *
+         * `session/resume` has to reload the conversation on the agent side and
+         * took ~79 s on a 350-conversation store. Holding the response open that
+         * long makes every caller time out first — the phone's request bridge
+         * gives up at 20 s, so the page sat on skeleton rows while the host was
+         * still working. The bind now runs in the background and reports over
+         * the event stream; the reply only says the request was accepted.
+         */
+        if (target !== undefined) {
+          void agent.useSession(target).catch((error) => {
+            // `log` is rendered as a note by both surfaces; there is no
+            // standalone error event, and a note keeps the provider generic.
+            agent.emit({
+              type: 'log',
+              text: '无法打开该会话：' + String(error?.message ?? error),
+            })
+          })
+          sendJson(res, 202, { accepted: true, sessionId: target })
+          return
+        }
+        const sessionId = await agent.useSession(undefined)
         sendJson(res, 200, { sessionId })
       } catch (error) {
         sendJson(res, 502, { error: String(error?.message ?? error) })
@@ -1518,36 +1602,45 @@ export function apply(ctx, config = {}) {
       }
       try {
         const agent = ensure()
-        const all = await agent.loadHistory(sessionId)
         /*
-         * A long conversation can be hundreds of KB, which the phone's request
-         * bridge will not deliver. `tail=N` returns only the newest N rows plus
-         * the total, so the caller knows there is more behind them.
+         * `session/load` scans the whole conversation on the agent side and took
+         * ~90 s on a 889-message history. A caller cannot wait that long — the
+         * phone's bridge gives up at 20 s — so a replay is served from a cache
+         * when one exists, and the fetch that fills it runs out of band.
          */
-        const rawTail = Number(new URL(String(req.url ?? '/'), 'http://localhost')
-          .searchParams.get('tail'))
-        const tail = Number.isFinite(rawTail) && rawTail > 0 ? Math.floor(rawTail) : 0
-        const sliced = tail > 0 && all.length > tail ? all.slice(-tail) : all
+        const cached = historyCache.get(sessionId)
+        if (cached !== undefined && Array.isArray(cached.rows) && cached.rows.length > 0) {
+          // Serve what we have and refresh behind it, so a reopen is instant.
+          void refreshHistory(agent, sessionId)
+          sendHistory(res, sessionId, cached.rows, tailOf(req))
+          return
+        }
         /*
-         * One agent reply can be tens of KB on its own. A replay is for
-         * orientation, not for reading every old tool dump, so long rows are
-         * clipped; the live turn always arrives in full through /live.
+         * A first open has no cache to serve, and filling it takes ~90 s. Hold
+         * the caller for none of that: start the load, answer 202, and push the
+         * rows as a `history` event that both surfaces already poll for.
          */
-        const MAX_ROW = 4000
-        let clipped = false
-        const messages = sliced.map((row) => {
-          if (typeof row.text === 'string' && row.text.length > MAX_ROW) {
-            clipped = true
-            return { ...row, text: row.text.slice(0, MAX_ROW) + '\n\n…（历史较长，已截断）' }
-          }
-          return row
+        const tail = tailOf(req)
+        void agent.loadHistory(sessionId).then((rows) => {
+          historyCache.set(sessionId, { rows, at: Date.now() })
+          const MAX_ROW = 4000
+          const sliced = tail > 0 && rows.length > tail ? rows.slice(-tail) : rows
+          const messages = sliced.map((row) => (
+            typeof row.text === 'string' && row.text.length > MAX_ROW
+              ? { ...row, text: row.text.slice(0, MAX_ROW) + '\n\n…（历史较长，已截断）' }
+              : row
+          ))
+          agent.emit({
+            type: 'history',
+            sessionId,
+            messages,
+            total: rows.length,
+            truncated: messages.length < rows.length,
+          })
+        }).catch((error) => {
+          agent.emit({ type: 'log', text: '历史载入失败：' + String(error?.message ?? error) })
         })
-        sendJson(res, 200, {
-          sessionId,
-          messages,
-          total: all.length,
-          truncated: messages.length < all.length || clipped,
-        })
+        sendJson(res, 202, { pending: true, sessionId })
       } catch (error) {
         sendJson(res, 502, { error: String(error?.message ?? error) })
       }

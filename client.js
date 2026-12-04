@@ -1561,6 +1561,8 @@ window.__ModuleLoader__.load({
             push({ role: 'error', text: fill(t('errorOpen'), { error: body.error ?? response.status }) })
             return
           }
+          // 202: the host is still replaying; the rows come as a `history` event.
+          if (body.pending === true) return
           const rows = Array.isArray(body.messages) ? body.messages : []
           if (rows.length === 0) {
             push({ role: 'note', text: t('historyEmpty') })
@@ -1618,6 +1620,12 @@ window.__ModuleLoader__.load({
         setSessionId(nextId)
         setHistoryBusy(true)
         setPhase('starting')
+        /*
+         * The host answers 202 immediately and adopts the conversation in the
+         * background: `session/resume` can take over a minute on a large store,
+         * and holding the request open made every caller time out first. The
+         * history request below is the real evidence that the bind worked.
+         */
         try {
           const response = await fetch(`${API}/session`, {
             method: 'POST',
@@ -1640,9 +1648,9 @@ window.__ModuleLoader__.load({
           void loadHistory(adopted)
         } catch (error) {
           if (sessionIdRef.current !== nextId) return
-          setHistoryBusy(false)
+          // A timeout does not mean the bind failed; let the replay decide.
           setPhase('ready')
-          push({ role: 'error', text: fill(t('errorOpen'), { error: String(error) }) })
+          void loadHistory(nextId)
         }
       }, [refreshSessions, loadHistory, t])
 
@@ -1860,6 +1868,36 @@ window.__ModuleLoader__.load({
               hint: t('errorFatalHint'),
             })
             return
+          /*
+           * A replay that had to be fetched arrives here, because the host
+           * answered 202 rather than holding the request open for a minute.
+           */
+          case 'history': {
+            if (event.sessionId !== sessionIdRef.current) return
+            setHistoryBusy(false)
+            const rows = Array.isArray(event.messages) ? event.messages : []
+            if (rows.length === 0) {
+              push({ role: 'note', text: t('historyEmpty') })
+              return
+            }
+            const merged = []
+            for (const row of rows) {
+              const previous = merged[merged.length - 1]
+              if (previous !== undefined && previous.role === row.role
+                && (row.role === 'user' || row.role === 'agent' || row.role === 'thought')) {
+                previous.text += row.text
+                continue
+              }
+              merged.push({ ...row, at: '' })
+            }
+            setItems((previous) => [
+              { role: 'note', text: fill(t('historyLoaded'), { count: merged.length }) },
+              ...merged,
+              ...previous.filter((entry) => !(entry.role === 'note'
+                && typeof entry.text === 'string' && entry.text.startsWith('已载入'))),
+            ])
+            return
+          }
           case 'log':
             push({ role: 'note', text: event.text })
             return

@@ -1806,6 +1806,12 @@
       .then(function (body) {
         if (seq !== historySeq || target !== sessionId) return
         clearTransientErrors()
+        /*
+         * 202 means the host is still replaying: the rows arrive later as a
+         * `history` event. Leave the skeleton up rather than concluding the
+         * conversation is empty.
+         */
+        if (body.pending === true) return
         var rows = Array.isArray(body.messages) ? body.messages : []
         if (rows.length === 0) {
           // Not an error: the conversation exists but holds nothing to replay.
@@ -1874,6 +1880,12 @@
     phase = 'starting'
     renderStatus()
     render()
+    /*
+     * The host now answers 202 immediately and adopts the conversation in the
+     * background, because `session/resume` can take a minute on a large store.
+     * The history request below is what actually reports success or failure, so
+     * this call only starts the bind.
+     */
     fetch(API + '/session', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -1887,11 +1899,12 @@
       refreshSessions()
     }).catch(function (e) {
       if (sessionId !== target) return
-      historyPending = false
-      setBusy(false)
-      phase = 'ready'
-      renderStatus()
-      push({ role: 'error', text: '无法打开该会话：' + (e && e.message ? e.message : e) })
+      /*
+       * A timeout here does not mean the bind failed: the host keeps working.
+       * Fall through to the history request, which is the real evidence, and
+       * only surface an error if that also fails.
+       */
+      loadHistory(sessionId)
     })
   }
 
@@ -2077,6 +2090,36 @@
         push({ role: 'error', text: 'agy 启动失败：' + event.message,
                hint: '请检查电脑上插件的 agyPath、登录状态与 proxyUrl。' })
         return
+      /*
+       * A replay that had to be fetched arrives here: the host answered 202 and
+       * pushed the rows once `session/load` finished, because that call can
+       * take a minute and no caller can wait for it.
+       */
+      case 'history': {
+        if (event.sessionId !== sessionId) return
+        historyPending = false
+        var rows = Array.isArray(event.messages) ? event.messages : []
+        if (rows.length === 0) {
+          items = [{ role: 'note', text: '这个会话没有可显示的历史。' }]
+          render(); return
+        }
+        var merged = []
+        rows.forEach(function (row) {
+          var prev = merged[merged.length - 1]
+          if (prev && prev.role === row.role
+            && (row.role === 'user' || row.role === 'agent' || row.role === 'thought')) {
+            prev.text += row.text
+          } else {
+            merged.push(Object.assign({}, row))
+          }
+        })
+        var note = '已载入 ' + merged.length + ' 条历史消息'
+        if (event.total > merged.length) note += '（共 ' + event.total + ' 条，较早的未载入）'
+        items = [{ role: 'note', text: note }].concat(merged).concat(
+          items.filter(function (it) { return it.role !== 'note' || it.text.indexOf('已载入') !== 0 })
+        )
+        render(); return
+      }
       case 'log':
         push({ role: 'note', text: event.text }); return
       default:
