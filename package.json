@@ -1,5 +1,5 @@
 {
-  "name": "@jeanc/dsh2agy",
+  "name": "@sujc666/dsh2agy",
   "version": "0.13.0",
   "private": true,
   "type": "module",
@@ -63,10 +63,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/JeanC/dsh2agy.git"
+    "url": "git+https://github.com/sujc666/dsh2agy.git"
   },
-  "homepage": "https://github.com/JeanC/dsh2agy#readme",
+  "homepage": "https://github.com/sujc666/dsh2agy#readme",
   "bugs": {
-    "url": "https://github.com/JeanC/dsh2agy/issues"
+    "url": "https://github.com/sujc666/dsh2agy/issues"
   }
 }

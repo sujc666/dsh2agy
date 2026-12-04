@@ -14,7 +14,7 @@
 #   dataDir     where this plugin keeps its own preferences file
 - insert:
     - id: dsh2agy
-      name: '@jeanc/dsh2agy'
+      name: '@sujc666/dsh2agy'
       inject: [webServer, connection, tools]
       config:
         agyPath: ''

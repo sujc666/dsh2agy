@@ -30,7 +30,7 @@ own tokens on your behalf.
 
 ```bash
 # from the profile that should host the plugin
-dsh plugin add @jeanc/dsh2agy
+dsh plugin add @sujc666/dsh2agy
 ```
 
 Then enable it and open the **dsh2agy** tab in the right sidebar.

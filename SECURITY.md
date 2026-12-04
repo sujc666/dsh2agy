@@ -22,7 +22,7 @@ to Google. The agent authenticates itself, exactly as it does from a terminal.
 ## Reporting a vulnerability
 
 Open a private security advisory on GitHub rather than a public issue:
-`https://github.com/JeanC/dsh2agy/security/advisories/new`
+`https://github.com/sujc666/dsh2agy/security/advisories/new`
 
 Please include the DSH version, the plugin version, the `agy` version
 (`agy --version`), and the smallest reproduction you can manage.
