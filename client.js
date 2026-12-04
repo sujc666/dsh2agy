@@ -70,6 +70,14 @@ window.__ModuleLoader__.load({
       recentConversations: '最近会话',
       viewAll: '全部',
       historyLoaded: '已载入 {count} 条历史',
+      loadingTitle: '正在载入这段会话',
+      loadingHint: '这段对话的历史较长，第一次打开需要一些时间。',
+      loadingSlowHint: '这个会话历史很长，Antigravity 需要把它整个读一遍。请再等一会儿，载入完成后会自动显示。',
+      loadingElapsed: '已等待 {seconds} 秒',
+      loadingStepConnected: '已连接电脑',
+      loadingStepReading: '正在读取会话历史',
+      loadingStepDone: '载入完成后自动显示',
+      loadingExit: '不想等？回到会话列表',
       historyEmpty: '这个会话没有可显示的历史',
       errorList: '无法列出会话：{error}',
       errorOpen: '无法打开会话：{error}',
@@ -159,6 +167,14 @@ window.__ModuleLoader__.load({
       recentConversations: 'Recent conversations',
       viewAll: 'All',
       historyLoaded: 'Loaded {count} earlier messages',
+      loadingTitle: 'Loading this conversation',
+      loadingHint: 'This conversation has a long history; the first open takes a while.',
+      loadingSlowHint: 'Antigravity has to read this whole conversation. It will appear on its own once that finishes.',
+      loadingElapsed: 'Waiting {seconds}s',
+      loadingStepConnected: 'Connected to the desktop',
+      loadingStepReading: 'Reading conversation history',
+      loadingStepDone: 'Appears automatically when ready',
+      loadingExit: 'Skip the wait, back to conversations',
       historyEmpty: 'This conversation has no history to show',
       errorList: 'Could not list conversations: {error}',
       errorOpen: 'Could not open conversation: {error}',
@@ -779,11 +795,28 @@ window.__ModuleLoader__.load({
       .agy-card-meta span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 
       /* ---- skeleton ---- */
-      .agy-skeleton{display:flex;flex-direction:column;gap:24px;padding:4px 0;}
-      .agy-skeleton-row{display:flex;flex-direction:column;gap:9px;}
-      .agy-skeleton-line{height:12px;border-radius:6px;
-        background:${tint(T.text, 7)};animation:agy-shimmer 1400ms ease-in-out infinite;}
-      @keyframes agy-shimmer{0%,100%{opacity:.55}50%{opacity:1}}
+      /* ---- loading: an honest wait screen, not a fake transcript ---- */
+      .agy-loading{display:flex;flex-direction:column;align-items:center;justify-content:center;
+        gap:13px;min-height:60vh;padding:24px 12px;text-align:center;}
+      .agy-loading-ring{width:32px;height:32px;border-radius:50%;flex:none;
+        border:2.5px solid ${tint(T.text, 12)};border-top-color:${accent};
+        animation:agy-spin 900ms linear infinite;}
+      .agy-loading-title{font-size:15px;font-weight:600;color:${T.text};letter-spacing:-.01em;}
+      .agy-loading-hint{font-size:13px;line-height:1.65;color:${T.text3};max-width:280px;}
+      .agy-loading-elapsed{font-size:12px;color:${T.text3};opacity:.8;
+        font-variant-numeric:tabular-nums;}
+      .agy-loading-steps{display:flex;flex-direction:column;gap:6px;margin-top:2px;
+        font-size:12.5px;color:${T.text3};text-align:left;}
+      .agy-loading-step{display:flex;align-items:center;gap:8px;}
+      .agy-loading-step::before{content:'';width:5px;height:5px;border-radius:50%;flex:none;
+        background:${tint(T.text, 22)};}
+      .agy-loading-step.done::before{background:${accent};}
+      .agy-loading-step.done{color:${T.text2};}
+      .agy-loading-exit{margin-top:6px;border:0;background:none;padding:7px 14px;
+        border-radius:9999px;font:inherit;font-size:13px;color:${T.text3};cursor:pointer;
+        transition:background .15s ease-out,color .15s ease-out;}
+      .agy-loading-exit:hover{background:${T.l1};color:${T.text};}
+      .agy-loading-exit:focus-visible{outline:2px solid ${T.focus};outline-offset:1px;}
 
       /* ---- busy row ---- */
       .agy-busy{display:flex;align-items:center;gap:8px;font-size:${T.t3};
@@ -1455,9 +1488,13 @@ window.__ModuleLoader__.load({
       const [atBottom, setAtBottom] = React.useState(true)
       const [newOutput, setNewOutput] = React.useState(false)
       const scroller = React.useRef(null)
+      /* When the current load began, so the waiting screen can count up. */
+      const [loadingStartedAt, setLoadingStartedAt] = React.useState(0)
       const sessionIdRef = React.useRef(null)
       const busyRef = React.useRef(false)
       const historySeqRef = React.useRef(0)
+      /* True while the host is replaying and the rows will arrive as an event. */
+      const pendingFromHostRef = React.useRef(false)
       const busy = phase === 'starting' || phase === 'working'
       const offline = phase === 'failed' || phase === 'reconnecting'
       sessionIdRef.current = sessionId
@@ -1552,6 +1589,8 @@ window.__ModuleLoader__.load({
 
       const loadHistory = React.useCallback(async (target) => {
         const seq = ++historySeqRef.current
+        pendingFromHostRef.current = false
+        setLoadingStartedAt(Date.now())
         setHistoryBusy(true)
         try {
           const response = await fetch(`${API}/history?sessionId=${encodeURIComponent(target)}`)
@@ -1562,7 +1601,11 @@ window.__ModuleLoader__.load({
             return
           }
           // 202: the host is still replaying; the rows come as a `history` event.
-          if (body.pending === true) return
+          // Keep historyBusy set so the waiting screen stays up.
+          if (body.pending === true) {
+            pendingFromHostRef.current = true
+            return
+          }
           const rows = Array.isArray(body.messages) ? body.messages : []
           if (rows.length === 0) {
             push({ role: 'note', text: t('historyEmpty') })
@@ -1587,7 +1630,10 @@ window.__ModuleLoader__.load({
           if (seq !== historySeqRef.current || sessionIdRef.current !== target) return
           push({ role: 'error', text: fill(t('errorOpen'), { error: String(error) }) })
         } finally {
-          if (seq === historySeqRef.current) setHistoryBusy(false)
+          if (seq === historySeqRef.current && !pendingFromHostRef.current) {
+            setHistoryBusy(false)
+            setLoadingStartedAt(0)
+          }
         }
       }, [t])
 
@@ -1746,6 +1792,14 @@ window.__ModuleLoader__.load({
         if (bottom) setNewOutput(false)
       }
 
+      /* Repaint once a second during a load: a moving clock proves it is alive. */
+      const [, setLoadTick] = React.useState(0)
+      React.useEffect(() => {
+        if (!historyBusy) return undefined
+        const timer = setInterval(() => setLoadTick((n) => n + 1), 1000)
+        return () => clearInterval(timer)
+      }, [historyBusy])
+
       React.useEffect(() => {
         if (!drawerOpen) return undefined
         const onKey = (event) => {
@@ -1874,7 +1928,9 @@ window.__ModuleLoader__.load({
            */
           case 'history': {
             if (event.sessionId !== sessionIdRef.current) return
+            pendingFromHostRef.current = false
             setHistoryBusy(false)
+            setLoadingStartedAt(0)
             const rows = Array.isArray(event.messages) ? event.messages : []
             if (rows.length === 0) {
               push({ role: 'note', text: t('historyEmpty') })
@@ -2214,13 +2270,33 @@ window.__ModuleLoader__.load({
        * launchpad.
        */
       const awaitingHistory = items.length === 0 && !busy && sessionId !== null && historyBusy
+      /*
+       * A first open can take over a minute while agy walks its store. A
+       * shimmering skeleton implies the data is imminent and then reads as a
+       * hang; this says what is happening, counts the wait, and offers a way
+       * back, so a long load is a load the reader chose to sit through.
+       */
+      const waitedSeconds = loadingStartedAt > 0 ? Math.round((Date.now() - loadingStartedAt) / 1000) : 0
       const skeleton = awaitingHistory
-        ? h('div', { className: 'agy-skeleton' },
-          [0, 1, 2].map((index) => h('div', { key: index, className: 'agy-skeleton-row' },
-            h('div', { className: 'agy-skeleton-line', style: { width: '80%' } }),
-            h('div', { className: 'agy-skeleton-line', style: { width: '95%' } }),
-            h('div', { className: 'agy-skeleton-line', style: { width: '60%' } }),
-          )),
+        ? h('div', { className: 'agy-loading' },
+          h('div', { className: 'agy-loading-ring' }),
+          h('div', { className: 'agy-loading-title' }, t('loadingTitle')),
+          h('div', { className: 'agy-loading-hint' },
+            waitedSeconds >= 25 ? t('loadingSlowHint') : t('loadingHint')),
+          waitedSeconds > 0
+            ? h('div', { className: 'agy-loading-elapsed' },
+              fill(t('loadingElapsed'), { seconds: waitedSeconds }))
+            : null,
+          h('div', { className: 'agy-loading-steps' },
+            h('div', { className: 'agy-loading-step done' }, t('loadingStepConnected')),
+            h('div', { className: 'agy-loading-step done' }, t('loadingStepReading')),
+            h('div', { className: 'agy-loading-step' }, t('loadingStepDone')),
+          ),
+          h('button', {
+            type: 'button',
+            className: 'agy-loading-exit',
+            onClick: () => void chooseSession(undefined),
+          }, t('loadingExit')),
         )
         : null
       const launch = items.length === 0 && !busy && !historyBusy && sessionId === null

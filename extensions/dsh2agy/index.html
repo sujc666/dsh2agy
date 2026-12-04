@@ -450,16 +450,32 @@
                font-variant-numeric: tabular-nums; }
   .card-meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-  /* skeleton: a bound conversation whose transcript is still arriving */
-  .skeleton { display: flex; flex-direction: column; gap: 24px; padding: 4px 0; }
-  .skeleton-row { display: flex; flex-direction: column; gap: 9px; }
-  .skeleton-line { height: 13px; border-radius: 7px;
-                   background: color-mix(in srgb, var(--text) 7%, transparent);
-                   animation: shimmer 1400ms ease-in-out infinite; }
-  .skeleton-line.w80 { width: 80%; }
-  .skeleton-line.w95 { width: 95%; }
-  .skeleton-line.w60 { width: 60%; }
-  @keyframes shimmer { 0%,100% { opacity: .55; } 50% { opacity: 1; } }
+  /* ---- loading: an honest wait screen, not a fake transcript ---- */
+  .loading { display: flex; flex-direction: column; align-items: center;
+             justify-content: center; gap: 14px; min-height: 62vh;
+             padding: 24px 8px; text-align: center; }
+  .loading-ring { width: 34px; height: 34px; border-radius: 50%; flex: none;
+                  border: 2.5px solid color-mix(in srgb, var(--text) 12%, transparent);
+                  border-top-color: var(--primary);
+                  animation: spin 900ms linear infinite; }
+  .loading-title { font-size: 15px; font-weight: 600; color: var(--text);
+                   letter-spacing: -.01em; }
+  .loading-hint { font-size: 13px; line-height: 1.65; color: var(--muted);
+                  max-width: 270px; }
+  .loading-elapsed { font-size: 12px; color: var(--muted); opacity: .8;
+                     font-variant-numeric: tabular-nums; }
+  .loading-steps { display: flex; flex-direction: column; gap: 7px; margin-top: 2px;
+                   font-size: 12.5px; color: var(--muted); text-align: left; }
+  .loading-step { display: flex; align-items: center; gap: 8px; }
+  .loading-step::before { content: ''; width: 5px; height: 5px; border-radius: 50%;
+                          flex: none; background: color-mix(in srgb, var(--text) 22%, transparent); }
+  .loading-step.done::before { background: var(--primary); }
+  .loading-step.done { color: var(--text-2); }
+  .loading-exit { margin-top: 6px; border: 0; background: none; padding: 8px 14px;
+                  border-radius: 9999px; font: inherit; font-size: 13px;
+                  color: var(--muted); }
+  .loading-exit:active { background: var(--surface); color: var(--text); }
+
 
   .busy { display: flex; align-items: center; gap: 8px; font-size: 14px;
           color: var(--muted); font-style: italic; }
@@ -517,7 +533,7 @@
   .send-glyph.shown { opacity: 1; transform: scale(1) rotate(0deg); }
 
   @media (prefers-reduced-motion: reduce) {
-    .dot::after, .tool-spin, .busy-spin, .skeleton-line { animation: none; }
+    .dot::after, .tool-spin, .busy-spin, .loading-ring { animation: none; }
     .drawer, .perm { animation: none; }
     .caret, .card-btn, .send { transition: none; }
   }
@@ -605,6 +621,26 @@
   var historyRequested = false
   /** True only while a history request is actually in flight. */
   var historyPending = false
+  /* When the current load began, so the waiting screen can count up. */
+  /* True while the host is still replaying and the rows will arrive as an event. */
+  var pendingFromHost = false
+  var loadingStartedAt = 0
+  var loadingTick = null
+
+  function beginLoading() {
+    loadingStartedAt = Date.now()
+    if (loadingTick !== null) clearInterval(loadingTick)
+    // Repaint once a second: a clock that moves is evidence the page is alive.
+    loadingTick = setInterval(function () {
+      if (!historyPending) { clearInterval(loadingTick); loadingTick = null; return }
+      render()
+    }, 1000)
+  }
+
+  function endLoading() {
+    loadingStartedAt = 0
+    if (loadingTick !== null) { clearInterval(loadingTick); loadingTick = null }
+  }
   /** Monotonic token to ignore stale history replies after switching sessions. */
   var historySeq = 0
   /** Deduplicate overlapping /sessions fetches. */
@@ -1176,15 +1212,41 @@
   }
 
   /** Loading placeholder shown while a bound conversation's history arrives. */
+  /*
+   * The waiting screen shown while a conversation is being loaded.
+   *
+   * `session/load` makes agy walk its whole store, which measured ~90 s on a
+   * 900-step conversation and cannot be made faster from here. A shimmering
+   * skeleton pretends the data is about to appear and then looks broken when it
+   * does not; this says what is happening, how long it has been happening, and
+   * offers a way back, so a long wait is a wait the reader chose to sit through.
+   */
   function renderLoading() {
-    var root = el('div', 'skeleton')
-    for (var i = 0; i < 3; i++) {
-      var row = el('div', 'skeleton-row')
-      row.appendChild(el('div', 'skeleton-line w80'))
-      row.appendChild(el('div', 'skeleton-line w95'))
-      row.appendChild(el('div', 'skeleton-line w60'))
-      root.appendChild(row)
+    var root = el('div', 'loading')
+    root.appendChild(el('div', 'loading-ring'))
+    root.appendChild(el('div', 'loading-title', '正在载入这段会话'))
+
+    var seconds = loadingStartedAt > 0 ? Math.round((Date.now() - loadingStartedAt) / 1000) : 0
+    var hint = seconds >= 25
+      ? '这个会话历史很长，Antigravity 需要把它整个读一遍。请再等一会儿，载入完成后会自动显示。'
+      : '这段对话的历史较长，第一次打开需要一些时间。'
+    root.appendChild(el('div', 'loading-hint', hint))
+
+    if (seconds > 0) {
+      root.appendChild(el('div', 'loading-elapsed', '已等待 ' + seconds + ' 秒'))
     }
+
+    var steps = el('div', 'loading-steps')
+    var s1 = el('div', 'loading-step done', '已连接电脑')
+    var s2 = el('div', 'loading-step done', '正在读取会话历史')
+    var s3 = el('div', 'loading-step', '载入完成后自动显示')
+    steps.appendChild(s1); steps.appendChild(s2); steps.appendChild(s3)
+    root.appendChild(steps)
+
+    var back = el('button', 'loading-exit', '不想等？回到会话列表')
+    back.type = 'button'
+    back.onclick = function () { choose(undefined) }
+    root.appendChild(back)
     return root
   }
 
@@ -1798,8 +1860,10 @@
 
   function loadHistory(target) {
     var seq = ++historySeq
+    pendingFromHost = false
     historyPending = true
     historyAttempts += 1
+    beginLoading()
     render()
     return fetch(API + '/history?tail=30&sessionId=' + encodeURIComponent(target))
       .then(readJson)
@@ -1811,7 +1875,12 @@
          * `history` event. Leave the skeleton up rather than concluding the
          * conversation is empty.
          */
-        if (body.pending === true) return
+        if (body.pending === true) {
+          // Still replaying on the host: keep the waiting screen up until the
+          // `history` event arrives. Do not let the trailing handler settle it.
+          pendingFromHost = true
+          return
+        }
         var rows = Array.isArray(body.messages) ? body.messages : []
         if (rows.length === 0) {
           // Not an error: the conversation exists but holds nothing to replay.
@@ -1840,9 +1909,11 @@
         render()
       })
       .then(function () {
-        if (seq === historySeq) { historyPending = false; render() }
+        if (seq !== historySeq || pendingFromHost) return
+        historyPending = false; endLoading(); render()
       }, function () {
-        if (seq === historySeq) { historyPending = false; render() }
+        if (seq !== historySeq || pendingFromHost) return
+        historyPending = false; endLoading(); render()
       })
   }
 
@@ -1963,6 +2034,13 @@
       }
 
       var sameSession = busy || (body.sessionId && body.sessionId === sessionId)
+      /*
+       * A load in flight is bound to the id we asked for, not to whatever the
+       * host still reports: `session/resume` runs in the background, so /live
+       * carries the previous sessionId until it finishes. Treat pending events
+       * as ours, or the arriving history would be discarded.
+       */
+      if (!sameSession && (pendingFromHost || historyPending)) sameSession = true
       if (body.resync && sameSession) {
         // The cursor fell out of the host's ring: drop the transcript and
         // reload rather than render a hole in the middle of a turn.
@@ -2097,7 +2175,9 @@
        */
       case 'history': {
         if (event.sessionId !== sessionId) return
+        pendingFromHost = false
         historyPending = false
+        endLoading()
         var rows = Array.isArray(event.messages) ? event.messages : []
         if (rows.length === 0) {
           items = [{ role: 'note', text: '这个会话没有可显示的历史。' }]
