@@ -28,7 +28,16 @@ const require = createRequire(import.meta.url)
  */
 const BUNDLE_VERSION = (() => {
   try {
-    return String(require('./package.json').version ?? '')
+    /*
+     * Read the file, do not require it.
+     *
+     * Node caches a required JSON module for the life of the process, so a
+     * hot-reloaded plugin kept serving the version it first saw — the panel
+     * then claimed the old number after an update. A plain read always sees
+     * the file on disk.
+     */
+    const manifest = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
+    return String(manifest.version ?? '')
   } catch {
     return ''
   }

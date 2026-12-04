@@ -30,13 +30,19 @@ own tokens on your behalf.
 
 ```bash
 # from the profile that should host the plugin
-dsh plugin add <this-package>
+dsh plugin add @jeanc/dsh2agy
 ```
 
 Then enable it and open the **dsh2agy** tab in the right sidebar.
 
 If the plugin cannot find `agy`, it says so and lists the paths it tried. Set
 `agyPath` in the plugin config to the full path and reload.
+
+To work on the plugin itself, install the checkout instead of the registry copy:
+
+```bash
+dsh plugin add /path/to/dsh2agy     # links the directory
+```
 
 ## Configuration
 
@@ -50,7 +56,25 @@ All keys are optional; the defaults are what most people want.
 | `proxyUrl` | none | Local proxy the agent should dial, if your network needs one. |
 | `cwd` | process cwd | Working directory for new conversations. |
 | `accountHome` | your home | Use an isolated home directory instead — for a second login. |
-| `dataDir` | `~/.dsh/dsh2agy` | Where the plugin keeps its own preferences (hidden conversations, collapsed groups). |
+| `dataDir` | `~/.dsh/dsh2agy` | Where the plugin keeps its own state: view preferences and a cache of the conversation list. |
+
+## Known limitations
+
+Honest list, so nothing surprises you:
+
+- **The first conversation list can be slow.** `session/list` scans agy's own
+  store; with 352 conversations it took ~90 s here. The list is cached in memory
+  and on disk, so you pay that once and later opens return immediately — but a
+  brand-new install does wait for it.
+- **No thought text.** `agy` 1.5.23/1.5.24 never sends `agent_thought_chunk`;
+  only a token count arrives. The renderer supports it and will show it the day
+  the agent sends one.
+- **One conversation at a time.** Switching conversations rebinds the single
+  `agy` child and replays history; two panels share that one binding.
+- **No image upload.** The agent advertises image input, but this plugin has no
+  way to attach one.
+- **ACP is not a stable public protocol.** `agy` 1.5.23 → 1.5.24 already changed
+  behaviour. A future `agy` release may break this plugin until it catches up.
 
 ## Mobile
 
