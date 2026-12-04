@@ -30,6 +30,7 @@
     "LICENSE",
     "SECURITY.md",
     "CONTRIBUTING.md",
+    "RELEASING.md",
     "locale/*.json",
     "docs/DETAIL.md",
     "docs/icon-final.png",
