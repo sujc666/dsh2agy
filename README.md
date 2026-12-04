@@ -30,15 +30,24 @@ own tokens on your behalf.
 
 ```bash
 # from the profile that should host the plugin
-dsh plugin add @sujc666/dsh2agy
+dsh plugin add github:sujc666/dsh2agy
 ```
 
 Then enable it and open the **dsh2agy** tab in the right sidebar.
 
+This package is **not on npm** — install it from the repository. There is no
+build step, so nothing compiles and no `prepare` script needs approving.
+
+Pin a commit if you want the installed code to be exactly what you reviewed:
+
+```bash
+dsh plugin add github:sujc666/dsh2agy#<commit-sha>
+```
+
 If the plugin cannot find `agy`, it says so and lists the paths it tried. Set
 `agyPath` in the plugin config to the full path and reload.
 
-To work on the plugin itself, install the checkout instead of the registry copy:
+To work on the plugin itself, install a local checkout:
 
 ```bash
 dsh plugin add /path/to/dsh2agy     # links the directory

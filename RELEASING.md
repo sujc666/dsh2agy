@@ -32,21 +32,86 @@ literal there — it drifted on every release.
    page is now wrong.
 5. Commit, then tag: `git tag v0.14.0 && git push --tags`.
 
-## Publishing to npm
+## Distributing
+
+Two supported channels. The repository is the one in use today; npm is prepared
+but not enabled.
+
+### From the repository (current)
+
+Users install straight from Git:
+
+```bash
+dsh plugin add github:sujc666/dsh2agy
+```
+
+Nothing is built at install time: the whole plugin is plain source, so there is
+no `prepare` script and no build-approval prompt. A push to `main` is live for
+anyone who reinstalls, which is convenient and also means `main` should always
+pass CI.
+
+Tagging a version does not change what `github:` installs — it clones the
+default branch. To let users pin code, they can add `#<sha>`; keep the tags for
+the changelog and for GitHub Releases.
+
+### To npm (prepared, not enabled)
 
 `package.json` ships with `"private": true` on purpose, so an accidental
-`npm publish` fails loudly. To release:
+`npm publish` fails loudly. If you decide to publish:
 
 1. Remove `"private": true`.
 2. Confirm the packed contents actually match `files`:
    ```bash
    npm pack --dry-run
    ```
-   Check that `README.md`, `LICENSE`, `SECURITY.md`, `docs/DETAIL.md`,
-   `icon.svg`, and the whole `extensions/` tree are present, and that the draft
-   icon sheets in `docs/` are not.
+   Check that `README.md`, `LICENSE`, `SECURITY.md`, `RELEASING.md`,
+   `docs/DETAIL.md`, `icon.svg`, and the whole `extensions/` tree are present,
+   and that the draft icon sheets in `docs/` are not.
 3. `npm publish --access public`.
-4. Put `"private": true` back and commit, so the next stray publish fails too.
+4. **Verify the artifact, not the message.** A brand-new package name is not
+   installable the moment `npm publish` returns: `registry.npmjs.org/<name>` must
+   show `dist-tags.latest` equal to the published version **and** its
+   `dist.tarball` must download. Until then `npm install` fails.
+5. Put `"private": true` back and commit, so the next stray publish fails too.
+6. Update the install line in `README.md` — it currently points at `github:`.
+
+## Listing on the plugin market
+
+The market (`dshmarket`, and DSH's own Discover tab) reads
+`awesome-dsh-plugin.com/plugins.json`, which is generated from one YAML file per
+plugin in the [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)
+repository. Listing is a pull request, not a publish.
+
+Add exactly one file, `data/plugins/sujc666__dsh2agy.yml`:
+
+```yaml
+url: https://github.com/sujc666/dsh2agy
+name: sujc666/dsh2agy
+category: remote
+description:
+  en: Drives your local Antigravity coding agent from a DSH panel, phone extension, and tool call, with streaming replies and per-command approval.
+  zh: 在 DSH 面板、手机扩展和工具调用里遥控本机 Antigravity 代理，流式回复，每条命令先审批。
+```
+
+Hard requirements, in the order they bite:
+
+- The repo must be **at least one day old**. This is checked automatically and
+  is the reason a freshly created repo cannot be listed yet.
+- `package.json` must declare `dsh.bundle` — this one does. Declaring only
+  `dsh.client` is the most common reason a submission is rejected.
+- The filename must equal the slug the `url` produces: `owner__repo.yml`.
+- `description.en` is the only required description; it must be one line and end
+  with a period. Quote it if it contains `: `.
+- The repo needs the `dsh-plugin` topic — this one has it.
+- The description is checked against the code. Do not add numbers or API names
+  the plugin does not actually have.
+
+`category: remote` fits: the plugin's purpose is reaching a local agent from
+elsewhere. `agi` or `dev` would also be defensible; a maintainer re-files rather
+than rejects, so do not deliberate over it.
+
+A prebuilt `tarball:` field is not needed here, because the repo installs from
+source with no build step.
 
 ## Publishing the phone extension
 
