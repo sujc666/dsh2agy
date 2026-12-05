@@ -303,6 +303,83 @@ class AgyConnection {
     this.liveTurns = new Map()
     /** Sessions created via session/new in this process before their first full cache entry. */
     this.freshSessions = new Set()
+    /**
+     * Directory the current child was spawned in, normalized.
+     *
+     * `agy acp` keeps ONE workspace set per process and every `session/new`
+     * adds its cwd to that set, so a long-lived child stamps every new
+     * conversation with every folder it has ever seen. Spawning in the target
+     * directory and restarting on a workspace change keeps each conversation
+     * on exactly the folder the reader picked.
+     */
+    this.processCwd = ''
+    /** Directory the next child should be spawned in. */
+    this.wantedCwd = ''
+    /** Serializes process restarts so a workspace switch happens exactly once. */
+    this.processQueue = Promise.resolve()
+  }
+
+  /**
+   * Make sure the agent process is running in `cwd`.
+   *
+   * Restarting is the only way to reset agy's accumulated workspace set: the
+   * ACP surface has no "forget this workspace" call, and `session/new` has no
+   * project or directory-list parameter. A workspace change therefore means a
+   * new child process. That is safe while idle and refused while a turn runs.
+   */
+  async #ensureProcess(cwd) {
+    const wanted = normalizeCwd(cwd) || (typeof cwd === 'string' ? cwd : '')
+    /*
+     * Serialize: two callers arriving together must not both decide to reset.
+     * The second waits, re-checks, and finds the process already correct.
+     */
+    const run = async () => {
+      if (this.ready !== null && (wanted === '' || this.processCwd === wanted)) {
+        await this.start()
+        return
+      }
+      if (this.busySessionId !== null || this.pendingTurns > 0) {
+        const error = new Error('当前有会话正在运行或排队中，为避免中断任务，暂不切换工作区。')
+        error.statusCode = 409
+        throw error
+      }
+      if (this.child !== null) this.#resetChild()
+      this.wantedCwd = wanted
+      await this.start()
+    }
+    const next = this.processQueue.then(run, run)
+    this.processQueue = next.catch(() => undefined)
+    return next
+  }
+
+  /** Kill the child and forget everything that belonged to it. */
+  #resetChild() {
+    if (this.child !== null) {
+      try {
+        this.child.kill()
+      } catch {
+        // A child that already exited needs no second kill.
+      }
+    }
+    for (const { reject } of this.pending.values()) reject(new Error('agy connection reset'))
+    this.pending.clear()
+    this.child = null
+    this.buffer = ''
+    this.sessionId = null
+    this.ready = null
+    this.processCwd = ''
+    this.busySessionId = null
+    this.pendingTurns = 0
+    this.lastTitle = ''
+    this.lastUsage = null
+    this.lastAssistantText = ''
+    this.lastCwd = ''
+    this.liveTurns.clear()
+    this.freshSessions.clear()
+    // `sessionCwds` is a cache of where each conversation lives, read from the
+    // store; it stays valid across a child restart and is what makes the next
+    // spawn land in the right directory.
+    markSessionsStale()
   }
 
   /** Start the process and complete the ACP handshake. Idempotent once ready. */
@@ -331,25 +408,59 @@ class AgyConnection {
     const agy = resolveAgy(this.config.agyPath)
     if (agy === null) throw new Error(missingAgyMessage())
 
+    /*
+     * Spawn inside the workspace we intend to use.
+     *
+     * `agy acp` folds its own cwd into every conversation's workspace list, so
+     * a child started in the profile directory stamps that directory onto each
+     * new conversation — the extra workspace the reader sees.
+     *
+     * A UNC path is the exception: `agy` started with a `\\wsl.localhost\...`
+     * working directory fails to read its own credentials here ("Authentication
+     * required"), so UNC targets keep their previous behaviour — spawn locally
+     * and let `session/new` carry the directory.
+     */
+    const wanted = this.wantedCwd || normalizeCwd(this.config.cwd) || process.cwd()
+    let usableCwd = wanted
+    try {
+      const isUnc = /^\\\\/.test(wanted)
+      if (isUnc || !(existsSync(usableCwd) && statSync(usableCwd).isDirectory())) {
+        usableCwd = process.cwd()
+      }
+    } catch {
+      usableCwd = process.cwd()
+    }
+
     this.emit({ type: 'starting' })
+    /*
+     * A killed child still emits `exit`, and that event must never tear down
+     * its replacement. Every handler below therefore compares the child it
+     * fired for with the current one and ignores itself when superseded.
+     */
     const child = spawn(agy, childArgs(this.config), {
-      cwd: this.config.cwd?.trim() || process.cwd(),
+      cwd: usableCwd,
       env: childEnv(this.config),
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     })
     this.child = child
+    // Track the *requested* directory, not the fallback: a UNC workspace keeps
+    // one long-lived process instead of restarting on every request.
+    this.processCwd = wanted
 
-    child.on('error', (error) => this.#fail(error))
+    const current = () => this.child === child
+    child.on('error', (error) => { if (current()) this.#fail(error) })
     child.on('exit', (code) => {
+      if (!current()) return
       if (!this.closed) this.#fail(new Error(`agy exited with code ${code}`))
     })
     child.stderr.on('data', (chunk) => {
+      if (!current()) return
       const text = chunk.toString('utf8')
       const line = text.trim().split('\n').pop() ?? ''
       if (line) this.emit({ type: 'log', text: line.slice(0, 400) })
     })
-    child.stdout.on('data', (chunk) => this.#ingest(chunk))
+    child.stdout.on('data', (chunk) => { if (current()) this.#ingest(chunk) })
 
     const init = await this.#request('initialize', {
       protocolVersion: 1,
@@ -499,7 +610,18 @@ class AgyConnection {
     } else {
       cwd = normalizeCwd(this.config.cwd) || process.cwd()
     }
-    await this.start()
+    /*
+     * Only a NEW conversation needs the process to sit in its folder.
+     *
+     * `session/new` records the process's cwd as the conversation's workspace,
+     * so creating one in the wrong place pollutes the thread. Resuming or
+     * loading an existing conversation already has its workspace stored, and
+     * restarting the child just to match it makes `session/load` race its own
+     * startup on large stores — so existing conversations keep the running
+     * process and simply pass `cwd` in the request.
+     */
+    if (!target) await this.#ensureProcess(cwd)
+    else await this.start()
     const response = target
       ? await this.#request('session/resume', { sessionId: target, cwd, mcpServers: [] })
       : await this.#request('session/new', { cwd, mcpServers: [] })
@@ -541,6 +663,8 @@ class AgyConnection {
         error.statusCode = 409
         throw error
       }
+      // Loading an existing conversation never needs a fresh process: its
+      // workspace is already stored, and a restart here would race the replay.
       await this.start()
       const cwd = this.resolveKnownCwd(sessionId)
       const captured = []
@@ -948,6 +1072,9 @@ class AgyConnection {
    * The child must be killed here, not merely forgotten: leaving the reference
    * in place meant each crash spawned a second `agy` on the next request while
    * the orphan kept its model session and stdio pipes alive.
+   *
+   * `processCwd` is cleared too: the next `#ensureProcess` must not believe a
+   * dead child is already sitting in the wanted directory.
    */
   #fail(error) {
     const message = String(error?.message ?? error)
@@ -966,6 +1093,7 @@ class AgyConnection {
     this.sessionId = null
     this.ready = null
     this.busySessionId = null
+    this.processCwd = ''
   }
 
   /** Terminate the child and drop every pending request. */
