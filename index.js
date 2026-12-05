@@ -279,6 +279,8 @@ class AgyConnection {
     this.lastUsage = null
     /** Title the agent gave the bound conversation, when it reported one. */
     this.lastTitle = ''
+    /** Normalized workspace directory of the currently bound conversation. */
+    this.lastCwd = ''
     /** Agent identity reported at handshake, e.g. name and version. */
     this.agentInfo = null
     /** Transcript captured while `session/load` replays a stored conversation. */
@@ -380,12 +382,13 @@ class AgyConnection {
         const title = (typeof row.title === 'string' && row.title.trim() !== '')
           ? row.title.trim()
           : (typeof meta.title === 'string' && meta.title.trim() !== '' ? meta.title.trim() : row.sessionId)
-        const workspace = meta.workspace || workspaceFromPath(row.cwd)
+        const cwd = normalizeCwd(meta.cwd) || normalizeCwd(row.cwd)
+        const workspace = meta.workspace || workspaceFromPath(cwd || row.cwd)
         const observed = meta.running === true || row.sessionId === this.busySessionId
         return {
           sessionId: row.sessionId,
           title,
-          cwd: row.cwd ?? '',
+          cwd: cwd || row.cwd || '',
           updatedAt: row.updatedAt ?? '',
           running: markRunning(row.sessionId, observed),
           workspace,
@@ -399,16 +402,50 @@ class AgyConnection {
       })
   }
 
+  /** Look up the normalized workspace directory of an existing session. */
+  resolveKnownCwd(sessionId) {
+    const cached = sessionCache.rows?.find((row) => row.sessionId === sessionId)
+    const cachedCwd = normalizeCwd(cached?.cwd)
+    if (cachedCwd !== '') return cachedCwd
+    return normalizeCwd(this.config.cwd) || process.cwd()
+  }
+
   /**
    * Adopt one conversation, creating a fresh one when `sessionId` is absent.
    *
    * A resumed conversation keeps its history on the agent side, so the panel
    * continues an existing Antigravity thread rather than starting over.
+   * For a new conversation, an explicit `customCwd` overrides the default
+   * working directory after verifying that the target directory exists.
    */
-  async useSession(sessionId) {
-    await this.start()
-    const cwd = this.config.cwd?.trim() || process.cwd()
+  async useSession(sessionId, customCwd) {
     const target = sessionId?.trim()
+    let cwd
+    if (target) {
+      cwd = normalizeCwd(customCwd) || this.resolveKnownCwd(target)
+    } else if (typeof customCwd === 'string' && customCwd.trim() !== '') {
+      const resolved = normalizeCwd(customCwd)
+      if (resolved === '') {
+        const error = new Error('工作区路径无效')
+        error.statusCode = 400
+        throw error
+      }
+      let isDir = false
+      try {
+        isDir = existsSync(resolved) && statSync(resolved).isDirectory()
+      } catch {
+        isDir = false
+      }
+      if (!isDir) {
+        const error = new Error(`工作区目录不存在：${resolved}`)
+        error.statusCode = 400
+        throw error
+      }
+      cwd = resolved
+    } else {
+      cwd = normalizeCwd(this.config.cwd) || process.cwd()
+    }
+    await this.start()
     const response = target
       ? await this.#request('session/resume', { sessionId: target, cwd, mcpServers: [] })
       : await this.#request('session/new', { cwd, mcpServers: [] })
@@ -421,8 +458,15 @@ class AgyConnection {
       this.lastUsage = null
     }
     this.sessionId = adopted
+    this.lastCwd = cwd
     markSessionsStale()
-    this.emit({ type: 'session', sessionId: adopted, resumed: target !== undefined })
+    this.emit({
+      type: 'session',
+      sessionId: adopted,
+      resumed: target !== undefined,
+      cwd,
+      workspace: workspaceFromPath(cwd),
+    })
     return adopted
   }
 
@@ -437,7 +481,7 @@ class AgyConnection {
   loadHistory(sessionId) {
     const run = async () => {
       await this.start()
-      const cwd = this.config.cwd?.trim() || process.cwd()
+      const cwd = this.resolveKnownCwd(sessionId)
       const captured = []
       this.replay = captured
       this.replaying = true
@@ -453,11 +497,18 @@ class AgyConnection {
           this.lastUsage = null
         }
         this.sessionId = adopted
+        this.lastCwd = cwd
       } finally {
         this.replaying = false
         this.replay = null
       }
-      this.emit({ type: 'session', sessionId: this.sessionId, resumed: true })
+      this.emit({
+        type: 'session',
+        sessionId: this.sessionId,
+        resumed: true,
+        cwd,
+        workspace: workspaceFromPath(cwd),
+      })
       return captured
     }
     const next = this.loadQueue.then(run, run)
@@ -1083,6 +1134,44 @@ function markRunning(sessionId, observed) {
   return false
 }
 
+/**
+ * Normalize a file URI, URL-encoded path, or WSL path into a host filesystem
+ * directory suitable for passing as `cwd` to `agy`.
+ *
+ * Skips internal `.dsh/agy-link/*` scratch directories so helper links never
+ * disguise themselves as real project workspaces.
+ */
+function normalizeCwd(raw, platform = process.platform) {
+  if (typeof raw !== 'string' || raw.trim() === '') return ''
+  let text = raw.trim()
+  if (/^file:\/\//i.test(text)) text = text.slice('file://'.length)
+  try {
+    text = decodeURIComponent(text)
+  } catch {
+    // A malformed escape is not worth failing the whole listing over.
+  }
+  const slash = text.replace(/\\/g, '/')
+  if (/\/\.dsh\/agy-link(\/|$)/i.test(slash)) return ''
+  if (platform === 'win32') {
+    const wslMatch = slash.match(/^\/{0,2}(wsl(?:\.localhost|\$)\/.+)$/i)
+    if (wslMatch) {
+      return '\\\\' + wslMatch[1].replace(/\/+$/, '').replace(/\//g, '\\')
+    }
+    const uncMatch = slash.match(/^\/\/([^/]+\/.+)$/)
+    if (uncMatch) {
+      return '\\\\' + uncMatch[1].replace(/\/+$/, '').replace(/\//g, '\\')
+    }
+    const driveMatch = slash.match(/^\/?([a-zA-Z]):(\/.*)?$/)
+    if (driveMatch) {
+      const drive = driveMatch[1].toUpperCase()
+      const rest = (driveMatch[2] || '/').replace(/\/+$/, '') || '/'
+      return `${drive}:${rest.replace(/\//g, '\\')}`
+    }
+    return text.replace(/[\\/]+$/, '')
+  }
+  return slash.length > 1 ? slash.replace(/\/+$/, '') : slash
+}
+
 /** Normalize a file URI or filesystem path into a recognizable folder name. */
 function workspaceFromPath(raw) {
   if (typeof raw !== 'string' || raw.trim() === '') return ''
@@ -1099,6 +1188,26 @@ function workspaceFromPath(raw) {
   if (parts.length === 0) return ''
   if (/^wsl/i.test(parts[0]) && parts.length > 1) return parts[parts.length - 1]
   return parts[parts.length - 1] || parts[0]
+}
+
+/**
+ * Extract the first real project directory from a stored `workspace_uris`
+ * JSON array, normalized to a host filesystem path.
+ */
+function workspaceCwdFromUris(raw) {
+  if (typeof raw !== 'string' || raw.trim() === '') return ''
+  let list
+  try {
+    list = JSON.parse(raw)
+  } catch {
+    return normalizeCwd(raw)
+  }
+  if (!Array.isArray(list) || list.length === 0) return ''
+  for (const entry of list) {
+    const cwd = normalizeCwd(String(entry))
+    if (cwd !== '') return cwd
+  }
+  return ''
 }
 
 /**
@@ -1152,6 +1261,7 @@ function readSummaryExtras(config) {
           title: typeof row.title === 'string' ? row.title.trim() : '',
           running: status === 'CASCADE_RUN_STATUS_RUNNING' || Number(row.not_fully_idle) === 1,
           workspace: workspaceLabel(row.workspace_uris),
+          cwd: workspaceCwdFromUris(row.workspace_uris),
           steps: Number(row.step_count) || 0,
         })
       }
@@ -1187,7 +1297,7 @@ function collectRunningSessions(config, connection) {
     list.push({
       sessionId: activeId,
       title: connection.lastTitle || activeId.slice(0, 8),
-      workspace: workspaceFromPath(config.cwd) || '',
+      workspace: workspaceFromPath(connection.lastCwd || config.cwd) || '',
       steps: 0,
     })
   }
@@ -1451,18 +1561,24 @@ export function apply(ctx, config = {}) {
       }
       try {
         const agent = ensure()
+        const requestedCwd = typeof body.cwd === 'string' ? body.cwd : undefined
         if (body.newSession === true) {
-          await agent.useSession(undefined)
+          await agent.useSession(undefined, requestedCwd)
         } else if (typeof body.sessionId === 'string' && body.sessionId.trim() !== ''
           && agent.sessionId !== body.sessionId.trim()) {
-          await agent.useSession(body.sessionId.trim())
+          await agent.useSession(body.sessionId.trim(), requestedCwd)
         }
         void agent.prompt(text).catch(() => {
           // The turn already reported its failure over the event stream.
         })
-        sendJson(res, 202, { accepted: true, sessionId: agent.sessionId })
+        sendJson(res, 202, {
+          accepted: true,
+          sessionId: agent.sessionId,
+          cwd: agent.lastCwd,
+          workspace: workspaceFromPath(agent.lastCwd),
+        })
       } catch (error) {
-        sendJson(res, 502, { error: String(error?.message ?? error) })
+        sendJson(res, error?.statusCode === 400 ? 400 : 502, { error: String(error?.message ?? error) })
       }
     },
   }), 'dsh2agy: POST send')
@@ -1501,6 +1617,8 @@ export function apply(ctx, config = {}) {
         busy: connection?.busySessionId !== null,
         queueDepth: connection?.pendingTurns ?? 0,
         sessionId: connection?.sessionId ?? null,
+        cwd: connection?.lastCwd ?? '',
+        workspace: workspaceFromPath(connection?.lastCwd ?? ''),
         agyPath: settings.agyPath,
         usage: connection?.lastUsage ?? null,
         title: connection?.lastTitle ?? '',
@@ -1548,6 +1666,8 @@ export function apply(ctx, config = {}) {
         busy: connection?.busySessionId !== null,
         queueDepth: connection?.pendingTurns ?? 0,
         sessionId: connection?.sessionId ?? null,
+        cwd: connection?.lastCwd ?? '',
+        workspace: workspaceFromPath(connection?.lastCwd ?? ''),
         usage: connection?.lastUsage ?? null,
         title: connection?.lastTitle ?? '',
         agent: connection?.agentInfo ?? null,
@@ -1584,6 +1704,7 @@ export function apply(ctx, config = {}) {
          * takes over a minute. When nothing is cached yet the response says so
          * instead of holding the connection open until the scan finishes.
          */
+        const defaultCwd = normalizeCwd(settings.cwd) || process.cwd()
         const { rows: all, pending, slow, error: scanError } = readSessions(agent, settings)
         if (all === null) {
           sendJson(res, 202, {
@@ -1591,6 +1712,8 @@ export function apply(ctx, config = {}) {
             slow,
             scanError,
             groups: [],
+            workspaces: [],
+            defaultCwd,
             hidden: [],
             collapsed: [],
             totalSessions: 0,
@@ -1604,6 +1727,42 @@ export function apply(ctx, config = {}) {
           ...row,
           hidden: prefs.hidden.has(row.sessionId),
         }))
+        // Collect all known workspaces across the full session list so even
+        // mobile's `limit=40` window can start a new conversation in any project.
+        const wsMap = new Map()
+        for (const row of sessions) {
+          const normCwd = normalizeCwd(row.cwd)
+          const key = row.workspace || workspaceFromPath(normCwd)
+          if (key === '') continue
+          let entry = wsMap.get(key)
+          if (!entry) {
+            entry = {
+              name: key,
+              cwd: '',
+              count: 0,
+              latestAt: row.updatedAt || '',
+            }
+            wsMap.set(key, entry)
+          }
+          if (row.hidden !== true) entry.count += 1
+          if (String(row.updatedAt || '').localeCompare(String(entry.latestAt || '')) > 0) {
+            entry.latestAt = row.updatedAt
+          }
+          if (normCwd !== '') {
+            const matches = workspaceFromPath(normCwd).toLowerCase() === key.toLowerCase()
+            if (entry.cwd === '' || (matches && workspaceFromPath(entry.cwd).toLowerCase() !== key.toLowerCase())) {
+              entry.cwd = normCwd
+            }
+          }
+        }
+        const defaultWsName = workspaceFromPath(defaultCwd)
+        if (defaultWsName !== '' && !wsMap.has(defaultWsName)) {
+          wsMap.set(defaultWsName, { name: defaultWsName, cwd: defaultCwd, count: 0, latestAt: '' })
+        }
+        const workspaces = [...wsMap.values()]
+          .filter((ws) => ws.cwd !== '')
+          .sort((a, b) => String(b.latestAt).localeCompare(String(a.latestAt)))
+
         const visible = sessions.filter((row) => row.hidden !== true)
         /*
          * Query options are read before they are used: `limit` decides how many
@@ -1694,6 +1853,7 @@ export function apply(ctx, config = {}) {
          */
         const grouped = groups.map((group) => ({
           workspace: group.workspace,
+          cwd: wsMap.get(group.workspace)?.cwd || '',
           running: group.running,
           latestAt: group.latestAt,
           // The group key is the workspace; repeating it per row is dead weight.
@@ -1702,6 +1862,8 @@ export function apply(ctx, config = {}) {
         const hiddenRows = sessions.filter((row) => row.hidden === true)
         const body = {
           groups: grouped,
+          workspaces,
+          defaultCwd,
           hidden: hiddenRows.map((row) => slim(row, true)),
           hiddenIds: hiddenRows.map((row) => row.sessionId),
           collapsed: [...prefs.collapsed],
@@ -1794,6 +1956,7 @@ export function apply(ctx, config = {}) {
       try {
         const agent = ensure()
         const target = typeof body.sessionId === 'string' ? body.sessionId : undefined
+        const requestedCwd = typeof body.cwd === 'string' ? body.cwd : undefined
         /*
          * Adopt asynchronously and answer immediately.
          *
@@ -1812,7 +1975,7 @@ export function apply(ctx, config = {}) {
            * conversation twice in a row.
            */
           if (body.skipResume !== true && agent.sessionId !== target) {
-            void agent.useSession(target).catch((error) => {
+            void agent.useSession(target, requestedCwd).catch((error) => {
               agent.emit({
                 type: 'log',
                 text: '无法打开该会话：' + String(error?.message ?? error),
@@ -1822,10 +1985,14 @@ export function apply(ctx, config = {}) {
           sendJson(res, 202, { accepted: true, sessionId: target })
           return
         }
-        const sessionId = await agent.useSession(undefined)
-        sendJson(res, 200, { sessionId })
+        const sessionId = await agent.useSession(undefined, requestedCwd)
+        sendJson(res, 200, {
+          sessionId,
+          cwd: agent.lastCwd,
+          workspace: workspaceFromPath(agent.lastCwd),
+        })
       } catch (error) {
-        sendJson(res, 502, { error: String(error?.message ?? error) })
+        sendJson(res, error?.statusCode === 400 ? 400 : 502, { error: String(error?.message ?? error) })
       }
     },
   }), 'dsh2agy: POST session')

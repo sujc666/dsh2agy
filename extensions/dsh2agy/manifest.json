@@ -1,6 +1,6 @@
 {
   "name": "dsh2agy",
-  "version": "1.20.1",
+  "version": "1.21.0",
   "apiVersion": "1",
   "author": "dsh2agy",
   "description": "在手机上直接和电脑里的 Antigravity（agy）代理对话，按工作区查看会话与历史，审批它要执行的命令。",

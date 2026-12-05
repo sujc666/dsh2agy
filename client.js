@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
     const HISTORY_WINDOW = 30
     const NS = 'dsh2agy'
     /* Build marker: lets the host confirm which module generation is loaded. */
-    const CLIENT_BUILD = '2026-12-05T15:40'
+    const CLIENT_BUILD = '2026-12-05T16:40'
 
     /* ------------------------------------------------------------- copy */
 
@@ -130,6 +130,12 @@ window.__ModuleLoader__.load({
       hiddenHint: '这些会话已从列表收起，随时可以恢复。',
       collapseGroup: '收起该工作区',
       expandGroup: '展开该工作区',
+      newInWorkspace: '在 {workspace} 新建会话',
+      chooseWorkspace: '选择新建会话的工作区',
+      workspaceMenuTitle: '新建会话工作区',
+      customWorkspace: '其他目录…',
+      customWorkspacePlaceholder: '输入完整目录路径（如 D:\\project）',
+      confirm: '确定',
     }
 
     const en = {
@@ -234,6 +240,12 @@ window.__ModuleLoader__.load({
       hiddenHint: 'These are tucked away; restore any of them at any time.',
       collapseGroup: 'Collapse this workspace',
       expandGroup: 'Expand this workspace',
+      newInWorkspace: 'New conversation in {workspace}',
+      chooseWorkspace: 'Choose workspace for new conversation',
+      workspaceMenuTitle: 'Workspace for new conversation',
+      customWorkspace: 'Other folder…',
+      customWorkspacePlaceholder: 'Full folder path (e.g. D:\\project)',
+      confirm: 'Use',
     }
 
     /** Interpolate `{name}` placeholders. */
@@ -453,6 +465,15 @@ window.__ModuleLoader__.load({
         text-align:left;color:${T.text3};transition:color .15s ease-out;}
       .agy-group-btn:hover{color:${T.text2};}
       .agy-group-btn:focus-visible{outline:2px solid ${T.focus};outline-offset:-2px;}
+      .agy-group-row{display:flex;align-items:center;gap:4px;margin-top:16px;padding:0 10px 0 16px;}
+      .agy-group-row .agy-group-btn{flex:1;min-width:0;width:auto;margin-top:0;padding:0;}
+      .agy-group-new{width:24px;height:24px;flex:none;display:inline-flex;align-items:center;
+        justify-content:center;border:0;border-radius:9999px;background:transparent;
+        color:${T.text3};cursor:pointer;opacity:.55;
+        transition:opacity .15s ease-out,background .15s ease-out,color .15s ease-out;}
+      .agy-group-row:hover .agy-group-new,.agy-group-row:focus-within .agy-group-new{opacity:1;}
+      .agy-group-new:hover{background:${T.l2};color:${T.text};opacity:1;}
+      .agy-group-new:focus-visible{opacity:1;outline:2px solid ${T.focus};outline-offset:1px;}
       .agy-group-caret{flex:none;font-size:8px;color:${T.text3};
         transition:transform .16s cubic-bezier(.2,0,0,1);}
       .agy-group-caret.open{transform:rotate(90deg);}
@@ -878,10 +899,50 @@ window.__ModuleLoader__.load({
         padding:12px 16px 2px;}
       .agy-input::placeholder{color:${T.text3};}
       .agy-input-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;
-        height:38px;box-sizing:border-box;padding:0 8px 6px 16px;}
+        height:38px;box-sizing:border-box;padding:0 8px 6px 12px;}
       .agy-input-status{flex:1;min-width:0;display:flex;align-items:center;gap:5px;
-        font-size:${T.t4};color:${T.text3};
+        font-size:${T.t4};color:${T.text3};padding-left:4px;
         overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+      .agy-ws-wrap{position:relative;flex:0 1 auto;min-width:0;max-width:calc(100% - 44px);
+        display:flex;align-items:center;}
+      .agy-ws-pill{display:inline-flex;align-items:center;gap:5px;max-width:100%;height:26px;
+        padding:0 9px;border:0;border-radius:9999px;background:${T.l2};color:${T.text2};
+        font:inherit;font-size:${T.t4};font-weight:500;cursor:pointer;
+        transition:background .15s ease-out,color .15s ease-out;}
+      .agy-ws-pill:hover{background:${T.l3};color:${T.text};}
+      .agy-ws-pill:focus-visible{outline:2px solid ${T.focus};outline-offset:1px;}
+      .agy-ws-pill svg{flex:none;color:${T.text3};}
+      .agy-ws-pill-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+      .agy-ws-pill-caret{flex:none;font-size:9px;color:${T.text3};}
+      .agy-ws-menu{position:absolute;bottom:calc(100% + 8px);left:0;z-index:61;
+        width:min(300px,calc(100vw - 44px));padding:6px;border-radius:${T.rM};
+        background:${T.bg};transform-origin:bottom left;
+        box-shadow:0 8px 28px ${tint(T.text, 16)},0 0 0 1px ${tint(T.text, 7)};
+        animation:agy-menu-in 150ms cubic-bezier(.16,1,.3,1);}
+      .agy-ws-head{padding:4px 8px 6px;font-size:${T.t4};font-weight:600;color:${T.text3};}
+      .agy-ws-list{max-height:220px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;}
+      .agy-ws-item{display:flex;align-items:center;gap:8px;width:100%;padding:7px 8px;
+        border:0;border-radius:${T.rS};background:none;color:${T.text};font:inherit;
+        text-align:left;cursor:pointer;transition:background .12s ease-out;}
+      .agy-ws-item:hover{background:${T.l1};}
+      .agy-ws-item.active{background:${T.l2};}
+      .agy-ws-item:focus-visible{outline:2px solid ${T.focus};outline-offset:-2px;}
+      .agy-ws-item svg{flex:none;color:${T.text3};}
+      .agy-ws-item-body{flex:1;min-width:0;}
+      .agy-ws-item-name{font-size:${T.t3};font-weight:500;color:${T.text};
+        overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+      .agy-ws-item-path{font-size:11px;color:${T.text3};font-family:${T.mono};
+        overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px;}
+      .agy-ws-check{flex:none;font-size:12px;font-weight:700;color:${accent};}
+      .agy-ws-divider{height:1px;background:${T.b1};margin:5px 4px;}
+      .agy-ws-custom{display:flex;gap:6px;padding:4px 4px 2px;}
+      .agy-ws-custom input{flex:1;min-width:0;height:28px;box-sizing:border-box;
+        padding:0 8px;border-radius:${T.rS};border:1px solid ${T.b2};background:${T.l1};
+        color:${T.text};font:inherit;font-size:12px;font-family:${T.mono};outline:none;}
+      .agy-ws-custom input:focus{background:${T.bg};border-color:${T.focus};}
+      .agy-ws-custom button{flex:none;height:28px;padding:0 10px;border:0;border-radius:${T.rS};
+        background:${accent};color:${T.bg};font:inherit;font-size:12px;font-weight:600;cursor:pointer;}
+      .agy-ws-custom button:disabled{opacity:.4;cursor:default;}
       .agy-input-status.busy{color:${T.success};}
       .agy-input-status.off{color:${T.error};}
       .agy-mini-dot{width:6px;height:6px;border-radius:50%;flex:none;background:currentColor;}
@@ -1514,6 +1575,18 @@ window.__ModuleLoader__.load({
       const [sessionId, setSessionId] = React.useState(null)
       const [sessions, setSessions] = React.useState(null)
       const [groups, setGroups] = React.useState([])
+      const [workspaces, setWorkspaces] = React.useState([])
+      const [defaultCwd, setDefaultCwd] = React.useState('')
+      const [draftCwd, setDraftCwd] = React.useState(() => {
+        try {
+          return window.localStorage.getItem('dsh2agy:draftCwd') || ''
+        } catch {
+          return ''
+        }
+      })
+      const [wsMenuOpen, setWsMenuOpen] = React.useState(false)
+      const [customWsOpen, setCustomWsOpen] = React.useState(false)
+      const [customWsValue, setCustomWsValue] = React.useState('')
       const [hiddenSessions, setHiddenSessions] = React.useState([])
       const [collapsedGroups, setCollapsedGroups] = React.useState([])
       const [hiddenOpen, setHiddenOpen] = React.useState(false)
@@ -1527,6 +1600,7 @@ window.__ModuleLoader__.load({
       const [atBottom, setAtBottom] = React.useState(true)
       const [newOutput, setNewOutput] = React.useState(false)
       const scroller = React.useRef(null)
+      const inputRef = React.useRef(null)
       /* When the current load began, so the waiting screen can count up. */
       const [loadingStartedAt, setLoadingStartedAt] = React.useState(0)
       /* Turns accepted by the host but not yet started. */
@@ -1623,6 +1697,16 @@ window.__ModuleLoader__.load({
           setPickerError('')
           setSessions(Array.isArray(body.sessions) ? body.sessions : [])
           setGroups(Array.isArray(body.groups) ? body.groups : [])
+          const wsList = Array.isArray(body.workspaces) ? body.workspaces : []
+          setWorkspaces(wsList)
+          if (typeof body.defaultCwd === 'string') setDefaultCwd(body.defaultCwd)
+          setDraftCwd((current) => {
+            if (current && current.trim() !== '') return current
+            const preferred = wsList.find((ws) => ws.cwd && String(ws.name || '').toLowerCase() !== 'desktop')
+              || wsList.find((ws) => ws.cwd)
+            if (preferred?.cwd) return preferred.cwd
+            return typeof body.defaultCwd === 'string' ? body.defaultCwd : ''
+          })
           setHiddenSessions((Array.isArray(body.sessions) ? body.sessions : []).filter((row) => row.hidden === true))
           setCollapsedGroups(Array.isArray(body.collapsed) ? body.collapsed : [])
           if (Array.isArray(body.runningSessions)) setRunningSessions(body.runningSessions)
@@ -1763,9 +1847,22 @@ window.__ModuleLoader__.load({
         }
       }, [historyWindow])
 
-      const chooseSession = React.useCallback(async (nextId) => {
+      const rememberDraftCwd = React.useCallback((nextCwd) => {
+        const cleaned = typeof nextCwd === 'string' ? nextCwd.trim() : ''
+        if (cleaned === '') return
+        setDraftCwd(cleaned)
+        try {
+          window.localStorage.setItem('dsh2agy:draftCwd', cleaned)
+        } catch {
+          // Storage disabled; in-memory choice still works for this session.
+        }
+      }, [])
+
+      const chooseSession = React.useCallback(async (nextId, nextCwd) => {
         setDrawerOpen(false)
         setMeterOpen(false)
+        setWsMenuOpen(false)
+        setCustomWsOpen(false)
         setQuery('')
         setItems([])
         setUsage(null)
@@ -1778,6 +1875,9 @@ window.__ModuleLoader__.load({
          * created when the user actually sends their first prompt.
          */
         if (nextId === undefined || nextId === null) {
+          if (typeof nextCwd === 'string' && nextCwd.trim() !== '') {
+            rememberDraftCwd(nextCwd)
+          }
           sessionIdRef.current = null
           setSessionId(null)
           setHistoryBusy(false)
@@ -1785,6 +1885,7 @@ window.__ModuleLoader__.load({
           setAtTop(true)
           setAtBottom(true)
           setNewOutput(false)
+          window.requestAnimationFrame(() => { inputRef.current?.focus() })
           return
         }
 
@@ -1826,7 +1927,7 @@ window.__ModuleLoader__.load({
           setPhase('ready')
           void loadHistory(nextId)
         }
-      }, [refreshSessions, loadHistory, t])
+      }, [refreshSessions, loadHistory, rememberDraftCwd, t])
 
       /**
        * Hide one conversation.
@@ -1956,13 +2057,17 @@ window.__ModuleLoader__.load({
       }, [historyBusy])
 
       React.useEffect(() => {
-        if (!drawerOpen) return undefined
+        if (!drawerOpen && !wsMenuOpen) return undefined
         const onKey = (event) => {
-          if (event.key === 'Escape') setDrawerOpen(false)
+          if (event.key === 'Escape') {
+            setDrawerOpen(false)
+            setWsMenuOpen(false)
+            setCustomWsOpen(false)
+          }
         }
         window.addEventListener('keydown', onKey)
         return () => window.removeEventListener('keydown', onKey)
-      }, [drawerOpen])
+      }, [drawerOpen, wsMenuOpen])
 
       const finishThinking = () => {
         if (thoughtStartedAt === 0) return
@@ -2154,13 +2259,16 @@ window.__ModuleLoader__.load({
         // A turn in flight does not block a new message: the host queues it.
         if (text === '') return
         const startFresh = sessionIdRef.current === null
+        const targetCwd = draftCwd || defaultCwd || ''
+        setWsMenuOpen(false)
+        setCustomWsOpen(false)
         setDraft('')
         push({ role: 'user', text })
         busyRef.current = true
         setPhase('starting')
         try {
           const payload = startFresh
-            ? { text, newSession: true }
+            ? { text, newSession: true, ...(targetCwd ? { cwd: targetCwd } : {}) }
             : { text, sessionId: sessionIdRef.current }
           const response = await fetch(`${API}/send`, {
             method: 'POST',
@@ -2171,6 +2279,7 @@ window.__ModuleLoader__.load({
           if (!response.ok) {
             busyRef.current = false
             setPhase('ready')
+            if (startFresh && response.status === 400) setDraft(text)
             push({ role: 'error', text: fill(t('errorSend'), { error: body.error ?? response.status }) })
             return
           }
@@ -2226,6 +2335,33 @@ window.__ModuleLoader__.load({
         h('span', { className: 'agy-banner-state' }, t('running')),
         )
         : null
+
+      /** Find the workspace directory of the currently open conversation, if known. */
+      const currentSessionCwd = () => {
+        if (sessionId === null) return ''
+        for (const grp of groups) {
+          if ((grp.sessions ?? []).some((row) => row.sessionId === sessionId)) {
+            if (grp.cwd) return grp.cwd
+            const found = workspaces.find((ws) => ws.name === grp.workspace)
+            if (found?.cwd) return found.cwd
+          }
+        }
+        const row = (sessions ?? []).find((entry) => entry.sessionId === sessionId)
+        if (row?.workspace) {
+          const found = workspaces.find((ws) => ws.name === row.workspace)
+          if (found?.cwd) return found.cwd
+        }
+        return ''
+      }
+
+      /** Short display label for a workspace path. */
+      const workspaceNameOf = (cwd) => {
+        if (!cwd) return t('otherWorkspace')
+        const found = workspaces.find((ws) => ws.cwd && ws.cwd.toLowerCase() === cwd.toLowerCase())
+        if (found?.name) return found.name
+        const parts = String(cwd).replace(/\\/g, '/').replace(/\/+$/, '').split('/').filter(Boolean)
+        return parts[parts.length - 1] || cwd
+      }
 
       /* --- drawer --- */
       const needle = query.trim().toLowerCase()
@@ -2314,21 +2450,35 @@ window.__ModuleLoader__.load({
                       visibleGroups.map((group) => {
                         const key = group.workspace ?? ''
                         const closed = collapsedSet.has(key)
+                        const groupCwd = group.cwd
+                          || workspaces.find((ws) => ws.name === key)?.cwd
+                          || ''
                         return h('div', { key: `g-${key || '_'}` },
-                          h('button', {
-                            type: 'button',
-                            className: 'agy-group agy-group-btn',
-                            'aria-expanded': !closed,
-                            onClick: () => toggleGroup(key),
-                          },
-                            h('span', { className: closed ? 'agy-group-caret' : 'agy-group-caret open' }, '▸'),
-                            h(IconFolder),
-                            h('span', { className: 'agy-group-name' },
-                              key === '' ? t('otherWorkspace') : key),
-                            group.running > 0
-                              ? h('span', { className: 'agy-group-live' }, h('span', { className: 'agy-dot' }))
+                          h('div', { className: 'agy-group-row' },
+                            h('button', {
+                              type: 'button',
+                              className: 'agy-group agy-group-btn',
+                              'aria-expanded': !closed,
+                              onClick: () => toggleGroup(key),
+                            },
+                              h('span', { className: closed ? 'agy-group-caret' : 'agy-group-caret open' }, '▸'),
+                              h(IconFolder),
+                              h('span', { className: 'agy-group-name' },
+                                key === '' ? t('otherWorkspace') : key),
+                              group.running > 0
+                                ? h('span', { className: 'agy-group-live' }, h('span', { className: 'agy-dot' }))
+                                : null,
+                              h('span', { className: 'agy-group-count' }, String(group.sessions.length)),
+                            ),
+                            groupCwd !== ''
+                              ? h('button', {
+                                type: 'button',
+                                className: 'agy-group-new',
+                                title: fill(t('newInWorkspace'), { workspace: key || workspaceNameOf(groupCwd) }),
+                                'aria-label': fill(t('newInWorkspace'), { workspace: key || workspaceNameOf(groupCwd) }),
+                                onClick: () => void chooseSession(undefined, groupCwd),
+                              }, h(IconPlus))
                               : null,
-                            h('span', { className: 'agy-group-count' }, String(group.sessions.length)),
                           ),
                           closed
                             ? null
@@ -2383,7 +2533,7 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button',
                 className: 'agy-new-btn',
-                onClick: () => void chooseSession(undefined),
+                onClick: () => void chooseSession(undefined, currentSessionCwd() || undefined),
               }, h(IconPlus), t('newConversation')),
             ),
           ),
@@ -2548,13 +2698,110 @@ window.__ModuleLoader__.load({
         )
         : null
 
+      const activeDraftCwd = draftCwd || defaultCwd
+      const applyCustomWorkspace = () => {
+        const next = customWsValue.trim()
+        if (next === '') return
+        rememberDraftCwd(next)
+        setCustomWsValue('')
+        setCustomWsOpen(false)
+        setWsMenuOpen(false)
+        window.requestAnimationFrame(() => { inputRef.current?.focus() })
+      }
+      const workspacePicker = sessionId === null && !offline && !busy && activeDraftCwd !== ''
+        ? h('div', { className: 'agy-ws-wrap' },
+          h('button', {
+            type: 'button',
+            className: 'agy-ws-pill',
+            title: `${t('chooseWorkspace')} · ${activeDraftCwd}`,
+            'aria-label': t('chooseWorkspace'),
+            'aria-expanded': wsMenuOpen,
+            onClick: () => {
+              setWsMenuOpen((open) => !open)
+              setCustomWsOpen(false)
+            },
+          },
+            h(IconFolder),
+            h('span', { className: 'agy-ws-pill-name' }, workspaceNameOf(activeDraftCwd)),
+            h('span', { className: 'agy-ws-pill-caret', 'aria-hidden': 'true' }, '▾'),
+          ),
+          wsMenuOpen
+            ? [
+              h('div', {
+                key: 'ws-scrim',
+                className: 'agy-menu-scrim',
+                onClick: () => { setWsMenuOpen(false); setCustomWsOpen(false) },
+              }),
+              h('div', { key: 'ws-menu', className: 'agy-ws-menu', role: 'menu' },
+                h('div', { className: 'agy-ws-head' }, t('workspaceMenuTitle')),
+                h('div', { className: 'agy-ws-list' },
+                  workspaces.map((ws) => {
+                    const selected = ws.cwd.toLowerCase() === activeDraftCwd.toLowerCase()
+                    return h('button', {
+                      key: ws.cwd,
+                      type: 'button',
+                      className: selected ? 'agy-ws-item active' : 'agy-ws-item',
+                      role: 'menuitemradio',
+                      'aria-checked': selected,
+                      onClick: () => {
+                        rememberDraftCwd(ws.cwd)
+                        setWsMenuOpen(false)
+                        setCustomWsOpen(false)
+                        window.requestAnimationFrame(() => { inputRef.current?.focus() })
+                      },
+                    },
+                      h(IconFolder),
+                      h('div', { className: 'agy-ws-item-body' },
+                        h('div', { className: 'agy-ws-item-name' }, ws.name),
+                        h('div', { className: 'agy-ws-item-path' }, ws.cwd),
+                      ),
+                      selected ? h('span', { className: 'agy-ws-check', 'aria-hidden': 'true' }, '✓') : null,
+                    )
+                  }),
+                ),
+                h('div', { className: 'agy-ws-divider' }),
+                customWsOpen
+                  ? h('div', { className: 'agy-ws-custom' },
+                    h('input', {
+                      type: 'text',
+                      value: customWsValue,
+                      placeholder: t('customWorkspacePlaceholder'),
+                      autoFocus: true,
+                      onChange: (event) => setCustomWsValue(event.target.value),
+                      onKeyDown: (event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault()
+                          applyCustomWorkspace()
+                        }
+                      },
+                    }),
+                    h('button', {
+                      type: 'button',
+                      disabled: customWsValue.trim() === '',
+                      onClick: applyCustomWorkspace,
+                    }, t('confirm')),
+                  )
+                  : h('button', {
+                    type: 'button',
+                    className: 'agy-menu-item',
+                    onClick: () => {
+                      setCustomWsValue(activeDraftCwd)
+                      setCustomWsOpen(true)
+                    },
+                  }, t('customWorkspace')),
+              ),
+            ]
+            : null,
+        )
+        : null
+
       const statusSlot = offline
         ? h('span', { className: 'agy-input-status off' },
           h('span', { className: 'agy-mini-dot' }), t('reconnecting'))
         : busy
           ? h('span', { className: 'agy-input-status busy' },
             h('span', { className: 'agy-mini-dot' }), t('thinking'))
-          : h('span', { className: 'agy-input-status' }, t('shortcutHint'))
+          : (workspacePicker ?? h('span', { className: 'agy-input-status' }, t('shortcutHint')))
 
       return h('div', { className: 'agy-root' },
         h('header', { className: 'agy-head' },
@@ -2637,7 +2884,7 @@ window.__ModuleLoader__.load({
               className: 'agy-icon-btn',
               title: t('newConversation'),
               'aria-label': t('newConversation'),
-              onClick: () => void chooseSession(undefined),
+              onClick: () => void chooseSession(undefined, currentSessionCwd() || undefined),
             }, h(IconPlus))
             : null,
         ),
@@ -2681,6 +2928,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'agy-composer' },
           h('div', { className: 'agy-input-card' },
             h('textarea', {
+              ref: inputRef,
               className: 'agy-input',
               rows: 1,
               value: draft,
