@@ -1,6 +1,6 @@
 {
   "name": "@sujc666/dsh2agy",
-  "version": "0.17.1",
+  "version": "0.19.1",
   "private": true,
   "type": "module",
   "description": "Drive your local Antigravity (agy) coding agent from DeepSeek Harness — streaming replies, visible tool calls, per-command approval, shared conversations, and a phone extension.",
@@ -43,7 +43,6 @@
     },
     "client": {
       "platform": "web",
-      "immediately": true,
       "inject": [
         "@deepseek-ai/dsh-client-ui-sidebar-right"
       ]

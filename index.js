@@ -1236,6 +1236,21 @@ export function apply(ctx, config = {}) {
     }
   }, 500)
 
+  /* The last client build that announced itself, for diagnosing stale modules. */
+  let clientBuild = ''
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/client-hello`,
+    handler: (req, res) => {
+      if (guard(req, res)) return
+      const url = new URL(String(req.url ?? '/'), 'http://localhost')
+      clientBuild = url.searchParams.get('build') ?? ''
+      res.statusCode = 204
+      res.end()
+    },
+  }), 'dsh2agy: GET client-hello')
+
   const guard = (req, res) => {
     const rejection = ctx.connection.requestRejection(req)
     if (rejection === undefined) return false
@@ -1359,6 +1374,7 @@ export function apply(ctx, config = {}) {
         title: connection?.lastTitle ?? '',
         agent: connection?.agentInfo ?? null,
         version: BUNDLE_VERSION,
+        clientBuild,
         runningSessions,
       })
     },

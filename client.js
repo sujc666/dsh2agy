@@ -21,6 +21,8 @@ window.__ModuleLoader__.load({
 
     const API = '/dsh2agy'
     const NS = 'dsh2agy'
+    /* Build marker: lets the host confirm which module generation is loaded. */
+    const CLIENT_BUILD = '2026-12-05T04:50'
 
     /* ------------------------------------------------------------- copy */
 
@@ -72,6 +74,7 @@ window.__ModuleLoader__.load({
       historyLoaded: '已载入 {count} 条历史',
       queued: '排队中',
       scanSlow: '会话库较大，Antigravity 正在读取…',
+      panelCrashed: '面板渲染出错了。',
       scanAuthTitle: 'Antigravity 的登录凭据已过期。',
       scanAuthHint: '在 Antigravity 桌面应用中重新登录一次即可恢复。如果你装了 agy-powertools 并开了自动切换账号，切换后需要重新登录 ACP。',
       loadingTitle: '正在载入这段会话',
@@ -173,6 +176,7 @@ window.__ModuleLoader__.load({
       historyLoaded: 'Loaded {count} earlier messages',
       queued: 'Queued',
       scanSlow: 'Antigravity is reading a large conversation store…',
+      panelCrashed: 'The panel failed to render.',
       scanAuthTitle: 'The Antigravity sign-in has expired.',
       scanAuthHint: 'Sign in again in the Antigravity desktop app. If agy-powertools is switching accounts for you, ACP needs a fresh sign-in after a switch.',
       loadingTitle: 'Loading this conversation',
@@ -2615,6 +2619,20 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         const t = bindCopy(ctx)
 
+        /*
+         * Record that this generation actually ran.
+         *
+         * Wrapped twice on purpose: a beacon that throws must not be able to
+         * prevent the tab from registering, because a missing entry looks like
+         * a broken plugin rather than a broken probe.
+         */
+        try {
+          const beacon = fetch(`${API}/client-hello?build=${encodeURIComponent(CLIENT_BUILD)}`)
+          if (beacon !== undefined && typeof beacon.catch === 'function') beacon.catch(() => undefined)
+        } catch {
+          // Ignored: the probe is diagnostic only.
+        }
+
         const disposeType = ctx.sidebarRightTabs.register({
           id: 'dsh2agy',
           kind: 'dsh2agy',
@@ -2629,10 +2647,44 @@ window.__ModuleLoader__.load({
           }],
         })
 
+        /*
+         * An error boundary around the panel body.
+         *
+         * Without one, any exception while rendering the panel unmounts the tab
+         * and the entry disappears from the sidebar with no message. Catching it
+         * keeps the entry visible and shows what went wrong instead.
+         */
+        class PanelBoundary extends React.Component {
+          constructor(props) {
+            super(props)
+            this.state = { error: null }
+          }
+
+          static getDerivedStateFromError(error) {
+            return { error }
+          }
+
+          componentDidCatch(error) {
+            console.error('[dsh2agy] panel render failed', error)
+          }
+
+          render() {
+            if (this.state.error !== null) {
+              return h('div', { className: 'agy-root' },
+                h('div', { className: 'agy-err', style: { margin: '14px' } },
+                  h('div', { className: 'agy-err-body' },
+                    h('div', null, t('panelCrashed')),
+                    h('div', { className: 'agy-err-hint' },
+                      String(this.state.error?.message ?? this.state.error)))))
+            }
+            return this.props.children
+          }
+        }
+
         const disposeBody = ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
           name: 'sidebar.right.pane.tab',
           key: 'dsh2agy',
-        }, () => h(Panel, { t })))
+        }, () => h(PanelBoundary, null, h(Panel, { t }))))
 
         ctx.effect(() => () => {
           for (const dispose of [disposeBody, disposeType]) {
