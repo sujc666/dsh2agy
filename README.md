@@ -17,6 +17,8 @@ own tokens on your behalf.
 - **Tool calls, visible.** Each command the agent runs appears as its own row with status; consecutive calls fold into one strip.
 - **Approval before execution.** Anything the agent wants to run stops at a card with the exact command, and waits for you.
 - **Your conversations, not a new silo.** The list is the same store the Antigravity desktop app uses, grouped by workspace. Open one and its history replays.
+- **Copy, time, and tokens.** Every conversation offers **Copy conversation** (Markdown, with a header carrying id, workspace, both timestamps, and context usage) and **Copy session ID**. The same facts appear in the row tooltip and, in full, in the usage popover.
+- **Per-workspace approval policy.** Each workspace header carries a shield: **每次询问** pauses on every command, **自动允许** runs them, **一律拒绝** refuses them. The policy persists and is shared by both surfaces.
 - **Works on the phone.** A companion AI-HUB extension talks to the same host over your own network.
 - **A tool for the model.** `agy_ask` lets DSH's own agent hand a task to Antigravity and read back the answer.
 
@@ -91,14 +93,19 @@ The `extensions/dsh2agy/` folder is an AI-HUB phone extension. Install it from
 the extension market on the phone; it reaches this host over your network and
 polls, because the WebView bridge cannot carry an event stream.
 
+The phone offers the same three conversation tools as the desktop: **复制会话内容**
+and **复制会话 ID** in a row's `⋯` menu, both timestamps and the token pair in the
+row's tooltip, and a per-workspace shield on every group header for the approval
+policy.
+
 ## Privacy
 
 - The agent talks to Google directly with its own credentials. Nothing is
   forwarded through DSH, and no request is proxied anywhere else.
-- The plugin stores one file of its own: your view preferences, a list of
-  conversation ids you hid. No transcript, no prompts, no tokens.
-- Conversations live in Antigravity's own store, on your disk, where the
-  desktop app already keeps them.
+- The plugin stores two files of its own: your view preferences (hidden
+  conversations, collapsed workspaces, per-workspace approval policy) and the
+  context usage it observed per conversation. No transcript, no prompts, no
+  credentials.
 
 ## Troubleshooting
 

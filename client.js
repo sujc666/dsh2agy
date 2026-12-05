@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
     const HISTORY_WINDOW = 30
     const NS = 'dsh2agy'
     /* Build marker: lets the host confirm which module generation is loaded. */
-    const CLIENT_BUILD = '2026-12-05T17:45'
+    const CLIENT_BUILD = '2026-12-05T20:20'
 
     /* ------------------------------------------------------------- copy */
 
@@ -137,6 +137,30 @@ window.__ModuleLoader__.load({
       customWorkspace: '其他目录…',
       customWorkspacePlaceholder: '输入完整目录路径（如 D:\\project）',
       confirm: '确定',
+      copySession: '复制会话内容',
+      copySessionId: '复制会话 ID',
+      copyingSession: '正在读取会话…',
+      copiedSession: '已复制会话内容',
+      copiedSessionTruncated: '已复制会话内容（含最新部分）',
+      copiedSessionId: '已复制会话 ID',
+      copyFailed: '复制失败：{error}',
+      updatedAt: '更新时间',
+      createdAt: '创建时间',
+      workspace: '工作区',
+      workspacePerm: '工作区权限',
+      permAsk: '每次审批',
+      permAuto: '自动允许',
+      permDeny: '自动拒绝',
+      permAskDesc: '执行命令前弹窗确认（默认）',
+      permAutoDesc: '该工作区的命令自动放行',
+      permDenyDesc: '该工作区的命令自动拒绝',
+      permSaved: '已将 {workspace} 权限设为「{mode}」',
+      autoAllowed: '已自动允许',
+      autoDenied: '已自动拒绝',
+      noUsageYet: '打开或发消息后记录',
+      sessionInfo: '会话详情',
+      details: '详情',
+      tokShort: '{n} tok',
     }
 
     const en = {
@@ -248,6 +272,30 @@ window.__ModuleLoader__.load({
       customWorkspace: 'Other folder…',
       customWorkspacePlaceholder: 'Full folder path (e.g. D:\\project)',
       confirm: 'Use',
+      copySession: 'Copy conversation',
+      copySessionId: 'Copy session ID',
+      copyingSession: 'Loading conversation…',
+      copiedSession: 'Conversation copied',
+      copiedSessionTruncated: 'Conversation copied (latest portion)',
+      copiedSessionId: 'Session ID copied',
+      copyFailed: 'Copy failed: {error}',
+      updatedAt: 'Updated',
+      createdAt: 'Created',
+      workspace: 'Workspace',
+      workspacePerm: 'Workspace permission',
+      permAsk: 'Ask',
+      permAuto: 'Auto-allow',
+      permDeny: 'Auto-deny',
+      permAskDesc: 'Prompt before running commands (default)',
+      permAutoDesc: 'Automatically allow commands in this workspace',
+      permDenyDesc: 'Automatically deny commands in this workspace',
+      permSaved: '{workspace} permission set to "{mode}"',
+      autoAllowed: 'Auto-allowed',
+      autoDenied: 'Auto-denied',
+      noUsageYet: 'Recorded after opening or replying',
+      sessionInfo: 'Session info',
+      details: 'Info',
+      tokShort: '{n} tok',
     }
 
     /** Interpolate `{name}` placeholders. */
@@ -389,11 +437,32 @@ window.__ModuleLoader__.load({
       .agy-pill-meter svg{flex:none;display:block;}
       .agy-pill-meter.idle{opacity:.5;}
       .agy-meter-wrap{position:relative;flex:none;}
-      /* usage detail: the panel that explains the ring */
-      .agy-meter-panel{position:absolute;top:30px;right:0;z-index:61;width:230px;
-        padding:11px 13px;border-radius:${T.rM};background:${T.bg};
+      /* usage detail: the panel that explains the ring + session info & actions */
+      .agy-meter-panel{position:absolute;top:30px;right:0;z-index:61;width:272px;
+        padding:12px 13px;border-radius:${T.rM};background:${T.bg};
         box-shadow:0 8px 28px ${tint(T.text, 20)},0 0 0 1px ${tint(T.text, 7)};
         animation:agy-menu-in 150ms cubic-bezier(.16,1,.3,1);transform-origin:top right;}
+      .agy-meter-divider{height:1px;background:${T.b1};margin:8px 0;}
+      .agy-meter-perm-label{font-size:${T.t4};color:${T.text3};margin-bottom:5px;
+        display:flex;align-items:center;justify-content:space-between;gap:6px;}
+      .agy-perm-seg{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;
+        padding:3px;border-radius:${T.rS};background:${T.l1};}
+      .agy-perm-seg button{border:0;border-radius:6px;padding:5px 4px;background:none;
+        color:${T.text2};font:inherit;font-size:11.5px;font-weight:500;cursor:pointer;
+        transition:background .12s ease-out,color .12s ease-out;}
+      .agy-perm-seg button:hover{color:${T.text};}
+      .agy-perm-seg button.active{background:${T.bg};color:${T.text};font-weight:600;
+        box-shadow:0 1px 3px ${tint(T.text, 12)};}
+      .agy-perm-seg button.active.auto{color:${T.success};}
+      .agy-perm-seg button.active.deny{color:${T.error};}
+      .agy-meter-actions{display:grid;grid-template-columns:1fr auto;gap:6px;margin-top:9px;}
+      .agy-meter-act{display:inline-flex;align-items:center;justify-content:center;gap:5px;
+        height:28px;padding:0 10px;border:0;border-radius:${T.rS};background:${T.l1};
+        color:${T.text};font:inherit;font-size:12px;font-weight:500;cursor:pointer;
+        transition:background .12s ease-out;}
+      .agy-meter-act:hover{background:${T.l2};}
+      .agy-meter-act:disabled{opacity:.5;cursor:default;}
+      .agy-meter-act:focus-visible{outline:2px solid ${T.focus};outline-offset:1px;}
       .agy-meter-row{display:flex;align-items:center;justify-content:space-between;gap:10px;
         font-size:${T.t4};line-height:1.8;}
       .agy-meter-key{flex:none;color:${T.text3};}
@@ -945,6 +1014,48 @@ window.__ModuleLoader__.load({
       .agy-ws-custom button{flex:none;height:28px;padding:0 10px;border:0;border-radius:${T.rS};
         background:${accent};color:${T.bg};font:inherit;font-size:12px;font-weight:600;cursor:pointer;}
       .agy-ws-custom button:disabled{opacity:.4;cursor:default;}
+      /* drawer group workspace permission button & inline popover */
+      .agy-group-perm-wrap{position:relative;flex:none;display:inline-flex;align-items:center;}
+      .agy-group-perm{width:24px;height:24px;flex:none;display:inline-flex;align-items:center;
+        justify-content:center;border:0;border-radius:${T.rS};background:none;color:${T.text3};
+        cursor:pointer;opacity:0;transition:background .12s ease-out,color .12s ease-out,opacity .12s ease-out;}
+      .agy-group-row:hover .agy-group-perm,.agy-group-row:focus-within .agy-group-perm,
+      .agy-group-perm.set{opacity:1;}
+      .agy-group-perm:hover{background:${T.l2};color:${T.text};}
+      .agy-group-perm.auto{color:${T.success};}
+      .agy-group-perm.deny{color:${T.error};}
+      .agy-group-perm:focus-visible{opacity:1;outline:2px solid ${T.focus};outline-offset:1px;}
+      .agy-perm-menu{position:absolute;top:28px;right:0;z-index:65;width:214px;padding:6px;
+        border-radius:${T.rM};background:${T.bg};
+        box-shadow:0 8px 28px ${tint(T.text, 20)},0 0 0 1px ${tint(T.text, 7)};
+        animation:agy-menu-in 150ms cubic-bezier(.16,1,.3,1);transform-origin:top right;}
+      .agy-perm-menu-head{padding:4px 8px 6px;font-size:11.5px;font-weight:600;color:${T.text3};
+        overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+      .agy-perm-opt{display:flex;align-items:flex-start;gap:8px;width:100%;padding:7px 8px;
+        border:0;border-radius:${T.rS};background:none;color:${T.text};font:inherit;
+        text-align:left;cursor:pointer;transition:background .12s ease-out;}
+      .agy-perm-opt:hover{background:${T.l1};}
+      .agy-perm-opt.active{background:${T.l2};}
+      .agy-perm-opt-body{flex:1;min-width:0;}
+      .agy-perm-opt-name{font-size:12.5px;font-weight:500;color:${T.text};}
+      .agy-perm-opt-name.auto{color:${T.success};}
+      .agy-perm-opt-name.deny{color:${T.error};}
+      .agy-perm-opt-desc{font-size:11px;color:${T.text3};line-height:1.35;margin-top:1px;}
+      .agy-ws-badge{flex:none;padding:1px 6px;border-radius:9999px;font-size:10.5px;font-weight:600;}
+      .agy-ws-badge.auto{background:${tint(T.success, 12)};color:${T.success};}
+      .agy-ws-badge.deny{background:${tint(T.error, 12)};color:${T.error};}
+      /* user bubble hover copy action */
+      .agy-you-col{display:flex;flex-direction:column;align-items:flex-end;gap:2px;max-width:100%;}
+      .agy-you-actions{display:flex;align-items:center;gap:4px;opacity:0;
+        transition:opacity .15s ease-out;}
+      .agy-you-wrap:hover .agy-you-actions,.agy-you-wrap:focus-within .agy-you-actions{opacity:1;}
+      /* floating toast feedback */
+      .agy-toast{position:absolute;left:50%;bottom:84px;transform:translateX(-50%);z-index:80;
+        max-width:calc(100% - 32px);padding:7px 14px;border-radius:9999px;
+        background:${T.text};color:${T.bg};font-size:12.5px;font-weight:500;
+        box-shadow:0 6px 20px ${tint(T.text, 24)};pointer-events:none;
+        white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+        animation:agy-menu-in 150ms cubic-bezier(.16,1,.3,1);}
       .agy-input-status.busy{color:${T.success};}
       .agy-input-status.off{color:${T.error};}
       .agy-mini-dot{width:6px;height:6px;border-radius:50%;flex:none;background:currentColor;}
@@ -1242,6 +1353,35 @@ window.__ModuleLoader__.load({
       return blocks
     }
 
+    /** Copy text to the clipboard with a textarea fallback for restricted contexts. */
+    async function copyToClipboard(text) {
+      const value = String(text ?? '')
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        try {
+          await navigator.clipboard.writeText(value)
+          return true
+        } catch {
+          // Fall back to execCommand below.
+        }
+      }
+      try {
+        const el = document.createElement('textarea')
+        el.value = value
+        el.setAttribute('readonly', '')
+        el.style.position = 'fixed'
+        el.style.top = '-9999px'
+        el.style.opacity = '0'
+        document.body.appendChild(el)
+        el.select()
+        el.setSelectionRange(0, el.value.length)
+        const ok = document.execCommand('copy')
+        el.remove()
+        return ok
+      } catch {
+        return false
+      }
+    }
+
     /** Copy-to-clipboard affordance reused by code blocks and messages. */
     function CopyButton({ text, label, className, t }) {
       const [done, setDone] = React.useState(false)
@@ -1250,12 +1390,11 @@ window.__ModuleLoader__.load({
         type: 'button',
         className: done ? `${base} copied` : base,
         onClick: () => {
-          const write = navigator.clipboard?.writeText
-          if (write === undefined) return
-          void write.call(navigator.clipboard, text).then(() => {
+          void copyToClipboard(text).then((ok) => {
+            if (!ok) return
             setDone(true)
             setTimeout(() => setDone(false), 1500)
-          }).catch(() => undefined)
+          })
         },
       }, h('span', null, done ? t('copied') : (label ?? t('copy'))))
     }
@@ -1384,6 +1523,30 @@ window.__ModuleLoader__.load({
       return fill(t('monthsAgo'), { n: Math.floor(days / 30) })
     }
 
+    /** Full local timestamp for tooltips and detail panels (`YYYY-MM-DD HH:mm`). */
+    function formatDateTime(value) {
+      const stamp = Date.parse(value)
+      if (!Number.isFinite(stamp)) return ''
+      const d = new Date(stamp)
+      const pad = (n) => String(n).padStart(2, '0')
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} `
+        + `${pad(d.getHours())}:${pad(d.getMinutes())}`
+    }
+
+    /** Compact local timestamp for list rows (`HH:mm` today, `MM-DD HH:mm` this year, else `YY-MM-DD`). */
+    function formatCompactTime(value) {
+      const stamp = Date.parse(value)
+      if (!Number.isFinite(stamp)) return ''
+      const d = new Date(stamp)
+      const now = new Date()
+      const pad = (n) => String(n).padStart(2, '0')
+      const sameYear = d.getFullYear() === now.getFullYear()
+      const sameDay = sameYear && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
+      if (sameDay) return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+      if (sameYear) return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+      return `${String(d.getFullYear()).slice(-2)}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+    }
+
     /* ------------------------------------------------------- components */
 
     /** Usage ring inside the header pill. */
@@ -1460,9 +1623,12 @@ window.__ModuleLoader__.load({
       const detail = detailText(item.detail)
       if (item.resolved !== undefined) {
         const allowed = item.resolved === 'allowed'
+        const statusText = allowed
+          ? (item.auto ? t('autoAllowed') : t('allowed'))
+          : (item.auto ? t('autoDenied') : t('denied'))
         return h('div', { className: allowed ? 'agy-perm-done ok' : 'agy-perm-done denied' },
           h('span', { className: 'agy-perm-mark' }, allowed ? '✓' : '✕'),
-          h('span', null, allowed ? t('allowed') : t('denied')),
+          h('span', null, statusText),
           h('span', { className: 'cmd' }, toolSummary(item) || item.title || ''),
         )
       }
@@ -1504,15 +1670,28 @@ window.__ModuleLoader__.load({
      * The row's actions live behind a three-dot menu so nothing overlaps the
      * title: a bare glyph pinned to the edge used to sit on top of long names.
      */
-    function SessionRow({ row, current, t, onPick, onHide, onShow }) {
+    function SessionRow({ row, current, t, onPick, onHide, onShow, onCopyTranscript, onCopyId }) {
       const [menuOpen, setMenuOpen] = React.useState(false)
       const meta = []
       if (row.steps > 0) meta.push(fill(t('steps'), { n: row.steps }))
+      if (row.usage && row.usage.size > 0) {
+        meta.push(fill(t('tokShort'), { n: formatTokens(row.usage.used) }))
+      }
       const hidden = row.hidden === true
+      const compactTime = formatCompactTime(row.updatedAt)
+      const fullTimeParts = []
+      if (row.updatedAt) fullTimeParts.push(`${t('updatedAt')}: ${formatDateTime(row.updatedAt)}`)
+      if (row.createdAt) fullTimeParts.push(`${t('createdAt')}: ${formatDateTime(row.createdAt)}`)
+      if (row.usage && row.usage.size > 0) {
+        const pct = Math.min(100, Math.round((row.usage.used / row.usage.size) * 1000) / 10)
+        fullTimeParts.push(`${t('contextUsage')}: ${formatTokens(row.usage.used)} / ${formatTokens(row.usage.size)} (${pct}%)`)
+      }
+      const rowTitleTip = fullTimeParts.join('\n')
       return h('div', { className: current ? 'agy-row-wrap current' : 'agy-row-wrap' },
         h('button', {
           type: 'button',
           className: current ? 'agy-row current' : 'agy-row',
+          title: rowTitleTip || undefined,
           onClick: () => onPick(row.sessionId),
         },
           h('div', { className: 'agy-row-top' },
@@ -1523,7 +1702,8 @@ window.__ModuleLoader__.load({
           ),
           h('div', { className: 'agy-row-meta' },
             h('span', null, meta.join(' · ')),
-            h('span', null, relativeTime(row.updatedAt, t)),
+            h('span', { title: row.updatedAt ? `${formatDateTime(row.updatedAt)} (${relativeTime(row.updatedAt, t)})` : undefined },
+              compactTime || relativeTime(row.updatedAt, t)),
           ),
         ),
         h('div', { className: 'agy-row-actions' },
@@ -1546,6 +1726,30 @@ window.__ModuleLoader__.load({
                 onClick: () => setMenuOpen(false),
               }),
               h('div', { key: 'menu', className: 'agy-menu', role: 'menu' },
+                onCopyTranscript
+                  ? h('button', {
+                    type: 'button',
+                    className: 'agy-menu-item',
+                    role: 'menuitem',
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      setMenuOpen(false)
+                      onCopyTranscript(row.sessionId)
+                    },
+                  }, t('copySession'))
+                  : null,
+                onCopyId
+                  ? h('button', {
+                    type: 'button',
+                    className: 'agy-menu-item',
+                    role: 'menuitem',
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      setMenuOpen(false)
+                      onCopyId(row.sessionId)
+                    },
+                  }, t('copySessionId'))
+                  : null,
                 h('button', {
                   type: 'button',
                   className: 'agy-menu-item',
@@ -1589,6 +1793,10 @@ window.__ModuleLoader__.load({
       const [wsMenuOpen, setWsMenuOpen] = React.useState(false)
       const [customWsOpen, setCustomWsOpen] = React.useState(false)
       const [customWsValue, setCustomWsValue] = React.useState('')
+      const [permMenuFor, setPermMenuFor] = React.useState(null)
+      const [copyingSession, setCopyingSession] = React.useState(false)
+      const [toast, setToast] = React.useState('')
+      const toastTimerRef = React.useRef(null)
       const [hiddenSessions, setHiddenSessions] = React.useState([])
       const [collapsedGroups, setCollapsedGroups] = React.useState([])
       const [hiddenOpen, setHiddenOpen] = React.useState(false)
@@ -1722,22 +1930,75 @@ window.__ModuleLoader__.load({
         }
       }, [])
 
+      const showToast = React.useCallback((message) => {
+        setToast(message)
+        if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current)
+        toastTimerRef.current = window.setTimeout(() => {
+          toastTimerRef.current = null
+          setToast('')
+        }, 2200)
+      }, [])
+
       /**
        * Persist one view preference on the host, then re-read the list.
        */
-      const setPreference = React.useCallback(async (action, target) => {
+      const setPreference = React.useCallback(async (action, target, extra) => {
         try {
           const response = await fetch(`${API}/preferences`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ action, target }),
+            body: JSON.stringify({ action, target, ...(extra ?? {}) }),
           })
-          if (!response.ok) return
+          if (!response.ok) return false
           await refreshSessions()
+          return true
         } catch {
           // A failed preference write leaves the previous state in place.
+          return false
         }
       }, [refreshSessions])
+
+      const setWorkspacePermission = React.useCallback(async (target, value, label) => {
+        if (!target) return
+        setPermMenuFor(null)
+        const ok = await setPreference('workspace-permission', target, { value, workspace: label || '' })
+        if (ok) {
+          const modeLabel = value === 'auto'
+            ? t('permAuto')
+            : (value === 'deny' ? t('permDeny') : t('permAsk'))
+          showToast(fill(t('permSaved'), { workspace: label || target, mode: modeLabel }))
+        }
+      }, [setPreference, showToast, t])
+
+      const copySessionId = React.useCallback(async (targetId) => {
+        if (!targetId) return
+        const ok = await copyToClipboard(targetId)
+        showToast(ok ? t('copiedSessionId') : fill(t('copyFailed'), { error: 'clipboard' }))
+      }, [showToast, t])
+
+      const copySessionTranscript = React.useCallback(async (targetId) => {
+        if (!targetId) return
+        setCopyingSession(true)
+        showToast(t('copyingSession'))
+        try {
+          const response = await fetch(`${API}/export?sessionId=${encodeURIComponent(targetId)}`)
+          const body = await response.json().catch(() => ({}))
+          if (!response.ok || typeof body.markdown !== 'string') {
+            showToast(fill(t('copyFailed'), { error: body.error ?? `HTTP ${response.status}` }))
+            return
+          }
+          const ok = await copyToClipboard(body.markdown)
+          if (!ok) {
+            showToast(fill(t('copyFailed'), { error: 'clipboard' }))
+            return
+          }
+          showToast(body.truncated ? t('copiedSessionTruncated') : t('copiedSession'))
+        } catch (error) {
+          showToast(fill(t('copyFailed'), { error: String(error?.message ?? error) }))
+        } finally {
+          setCopyingSession(false)
+        }
+      }, [showToast, t])
 
       const loadHistory = React.useCallback(async (target) => {
         const seq = ++historySeqRef.current
@@ -1869,13 +2130,15 @@ window.__ModuleLoader__.load({
         setMeterOpen(false)
         setWsMenuOpen(false)
         setCustomWsOpen(false)
+        setPermMenuFor(null)
         setQuery('')
         if (nextId !== undefined && nextId !== null && nextId === sessionIdRef.current) {
           return
         }
         setItems([])
-        setUsage(null)
-        setTitle('')
+        const known = nextId ? (sessions ?? []).find((entry) => entry.sessionId === nextId) : undefined
+        setUsage(known?.usage && known.usage.size > 0 ? known.usage : null)
+        setTitle(known?.title || '')
         historySeqRef.current += 1
 
         /*
@@ -2066,17 +2329,19 @@ window.__ModuleLoader__.load({
       }, [historyBusy])
 
       React.useEffect(() => {
-        if (!drawerOpen && !wsMenuOpen) return undefined
+        if (!drawerOpen && !wsMenuOpen && !meterOpen && permMenuFor === null) return undefined
         const onKey = (event) => {
           if (event.key === 'Escape') {
             setDrawerOpen(false)
             setWsMenuOpen(false)
             setCustomWsOpen(false)
+            setMeterOpen(false)
+            setPermMenuFor(null)
           }
         }
         window.addEventListener('keydown', onKey)
         return () => window.removeEventListener('keydown', onKey)
-      }, [drawerOpen, wsMenuOpen])
+      }, [drawerOpen, wsMenuOpen, meterOpen, permMenuFor])
 
       const finishThinking = () => {
         if (thoughtStartedAt === 0) return
@@ -2320,8 +2585,14 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const percent = usage !== null && usage.size > 0
-        ? Math.min(100, Math.round((usage.used / usage.size) * 1000) / 10)
+      const currentRow = sessionId !== null
+        ? (sessions ?? []).find((entry) => entry.sessionId === sessionId)
+        : undefined
+      const effectiveUsage = (usage !== null && usage.size > 0)
+        ? usage
+        : (currentRow?.usage && currentRow.usage.size > 0 ? currentRow.usage : null)
+      const percent = effectiveUsage !== null && effectiveUsage.size > 0
+        ? Math.min(100, Math.round((effectiveUsage.used / effectiveUsage.size) * 1000) / 10)
         : null
 
       /* --- running banner: dual state, no approval signal available --- */
@@ -2447,7 +2718,9 @@ window.__ModuleLoader__.load({
                               title: row.title,
                               workspace: row.workspace,
                               steps: row.steps ?? 0,
-                              updatedAt: '',
+                              updatedAt: row.updatedAt || '',
+                              createdAt: row.createdAt || '',
+                              usage: row.usage || null,
                               running: true,
                             },
                             current: row.sessionId === sessionId,
@@ -2455,6 +2728,8 @@ window.__ModuleLoader__.load({
                             onPick: chooseSession,
                             onHide: hideSession,
                             onShow: showSession,
+                            onCopyTranscript: copySessionTranscript,
+                            onCopyId: copySessionId,
                           })),
                         )
                         : null,
@@ -2464,6 +2739,14 @@ window.__ModuleLoader__.load({
                         const groupCwd = group.cwd
                           || workspaces.find((ws) => ws.name === key)?.cwd
                           || ''
+                        const groupPerm = group.permission
+                          || workspaces.find((ws) => ws.name === key)?.permission
+                          || 'ask'
+                        const permTarget = groupCwd || key
+                        const permOpen = permMenuFor === key
+                        const permLabel = groupPerm === 'auto'
+                          ? t('permAuto')
+                          : (groupPerm === 'deny' ? t('permDeny') : t('permAsk'))
                         return h('div', { key: `g-${key || '_'}` },
                           h('div', { className: 'agy-group-row' },
                             h('button', {
@@ -2481,6 +2764,57 @@ window.__ModuleLoader__.load({
                                 : null,
                               h('span', { className: 'agy-group-count' }, String(group.sessions.length)),
                             ),
+                            permTarget !== ''
+                              ? h('div', { className: 'agy-group-perm-wrap' },
+                                h('button', {
+                                  type: 'button',
+                                  className: groupPerm === 'ask'
+                                    ? 'agy-group-perm'
+                                    : `agy-group-perm set ${groupPerm}`,
+                                  title: `${t('workspacePerm')}：${permLabel}`,
+                                  'aria-label': `${t('workspacePerm')}：${permLabel}`,
+                                  'aria-expanded': permOpen,
+                                  onClick: (event) => {
+                                    event.stopPropagation()
+                                    setPermMenuFor((curr) => (curr === key ? null : key))
+                                  },
+                                }, h(IconShield)),
+                                permOpen
+                                  ? [
+                                    h('div', {
+                                      key: 'p-scrim',
+                                      className: 'agy-menu-scrim',
+                                      onClick: () => setPermMenuFor(null),
+                                    }),
+                                    h('div', { key: 'p-menu', className: 'agy-perm-menu', role: 'menu' },
+                                      h('div', { className: 'agy-perm-menu-head' },
+                                        `${key || workspaceNameOf(groupCwd)} · ${t('workspacePerm')}`),
+                                      [
+                                        { id: 'ask', name: t('permAsk'), desc: t('permAskDesc') },
+                                        { id: 'auto', name: t('permAuto'), desc: t('permAutoDesc') },
+                                        { id: 'deny', name: t('permDeny'), desc: t('permDenyDesc') },
+                                      ].map((opt) => h('button', {
+                                        key: opt.id,
+                                        type: 'button',
+                                        className: groupPerm === opt.id ? 'agy-perm-opt active' : 'agy-perm-opt',
+                                        role: 'menuitemradio',
+                                        'aria-checked': groupPerm === opt.id,
+                                        onClick: (event) => {
+                                          event.stopPropagation()
+                                          void setWorkspacePermission(permTarget, opt.id, key || workspaceNameOf(groupCwd))
+                                        },
+                                      },
+                                        h('div', { className: 'agy-perm-opt-body' },
+                                          h('div', { className: `agy-perm-opt-name ${opt.id}` }, opt.name),
+                                          h('div', { className: 'agy-perm-opt-desc' }, opt.desc),
+                                        ),
+                                        groupPerm === opt.id ? h('span', { className: 'agy-ws-check' }, '✓') : null,
+                                      )),
+                                    ),
+                                  ]
+                                  : null,
+                              )
+                              : null,
                             groupCwd !== ''
                               ? h('button', {
                                 type: 'button',
@@ -2502,6 +2836,8 @@ window.__ModuleLoader__.load({
                                 onPick: chooseSession,
                                 onHide: hideSession,
                                 onShow: showSession,
+                                onCopyTranscript: copySessionTranscript,
+                                onCopyId: copySessionId,
                               }))),
                         )
                       }),
@@ -2528,6 +2864,8 @@ window.__ModuleLoader__.load({
                                 onPick: chooseSession,
                                 onHide: hideSession,
                                 onShow: showSession,
+                                onCopyTranscript: copySessionTranscript,
+                                onCopyId: copySessionId,
                               })),
                               h('button', {
                                 type: 'button',
@@ -2576,8 +2914,12 @@ window.__ModuleLoader__.load({
         }
         if (item.role === 'user') {
           rendered.push(h('div', { key: `u${index}`, className: 'agy-you-wrap' },
-            h('div', { className: item.queued ? 'agy-you queued' : 'agy-you' }, item.text,
-              item.queued ? h('span', { className: 'agy-you-queued' }, t('queued')) : null)))
+            h('div', { className: 'agy-you-col' },
+              h('div', { className: item.queued ? 'agy-you queued' : 'agy-you' }, item.text,
+                item.queued ? h('span', { className: 'agy-you-queued' }, t('queued')) : null),
+              h('div', { className: 'agy-you-actions' },
+                h(CopyButton, { text: item.text, t })),
+            )))
           continue
         }
         if (item.role === 'note') {
@@ -2766,6 +3108,10 @@ window.__ModuleLoader__.load({
                         h('div', { className: 'agy-ws-item-name' }, ws.name),
                         h('div', { className: 'agy-ws-item-path' }, ws.cwd),
                       ),
+                      ws.permission === 'auto' || ws.permission === 'deny'
+                        ? h('span', { className: `agy-ws-badge ${ws.permission}` },
+                          ws.permission === 'auto' ? t('permAuto') : t('permDeny'))
+                        : null,
                       selected ? h('span', { className: 'agy-ws-check', 'aria-hidden': 'true' }, '✓') : null,
                     )
                   }),
@@ -2834,60 +3180,140 @@ window.__ModuleLoader__.load({
               onClick: () => setDrawerOpen(true),
             }, headerTitle),
           ),
-          sessionId !== null && percent !== null
-            ? h('div', { className: 'agy-meter-wrap' },
-              h('button', {
-                type: 'button',
-                className: sessionId === null ? 'agy-pill-meter idle' : 'agy-pill-meter',
-                title: `${formatTokens(usage.used)} / ${formatTokens(usage.size)}`,
-                'aria-expanded': meterOpen,
-                onClick: () => setMeterOpen((value) => !value),
-              },
-              h(UsageRing, { percent }),
-              h('span', null, `${percent}%`),
-              ),
-              meterOpen
-                ? [
-                  h('div', {
-                    key: 'scrim',
-                    className: 'agy-menu-scrim',
-                    onClick: () => setMeterOpen(false),
-                  }),
-                  h('div', { key: 'panel', className: 'agy-meter-panel' },
-                    h('div', { className: 'agy-meter-row' },
-                      h('span', { className: 'agy-meter-key' }, t('contextUsage')),
-                      h('span', { className: 'agy-meter-val' },
-                        `${formatTokens(usage.used)} / ${formatTokens(usage.size)}`),
+          sessionId !== null
+            ? (() => {
+              const activeCwd = currentSessionCwd()
+              const activeWsName = currentRow?.workspace || workspaceNameOf(activeCwd) || ''
+              const activeWsEntry = workspaces.find((ws) => (activeCwd && ws.cwd.toLowerCase() === activeCwd.toLowerCase()) || (activeWsName && ws.name === activeWsName))
+              const activeGroupEntry = groups.find((grp) => grp.workspace === activeWsName)
+              const activePerm = activeWsEntry?.permission || activeGroupEntry?.permission || 'ask'
+              const permTarget = activeCwd || activeWsName
+              return h('div', { className: 'agy-meter-wrap' },
+                h('button', {
+                  type: 'button',
+                  className: percent === null ? 'agy-pill-meter idle' : 'agy-pill-meter',
+                  title: effectiveUsage !== null
+                    ? `${formatTokens(effectiveUsage.used)} / ${formatTokens(effectiveUsage.size)} tok`
+                    : t('sessionInfo'),
+                  'aria-expanded': meterOpen,
+                  onClick: () => setMeterOpen((value) => !value),
+                },
+                percent !== null ? h(UsageRing, { percent }) : null,
+                h('span', null, percent !== null ? `${percent}%` : t('details')),
+                ),
+                meterOpen
+                  ? [
+                    h('div', {
+                      key: 'scrim',
+                      className: 'agy-menu-scrim',
+                      onClick: () => setMeterOpen(false),
+                    }),
+                    h('div', { key: 'panel', className: 'agy-meter-panel' },
+                      effectiveUsage !== null
+                        ? [
+                          h('div', { key: 'u-row', className: 'agy-meter-row' },
+                            h('span', { className: 'agy-meter-key' }, t('contextUsage')),
+                            h('span', { className: 'agy-meter-val' },
+                              `${formatTokens(effectiveUsage.used)} / ${formatTokens(effectiveUsage.size)} tok`),
+                          ),
+                          h('div', { key: 'u-bar', className: 'agy-meter-bar' },
+                            h('div', {
+                              className: 'agy-meter-fill',
+                              style: { width: `${Math.min(percent ?? 0, 100)}%` },
+                            }),
+                          ),
+                          h('div', { key: 'u-rem', className: 'agy-meter-row' },
+                            h('span', { className: 'agy-meter-key' }, t('remaining')),
+                            h('span', { className: 'agy-meter-val' },
+                              `${formatTokens(Math.max(effectiveUsage.size - effectiveUsage.used, 0))} tok`),
+                          ),
+                        ]
+                        : h('div', { className: 'agy-meter-row' },
+                          h('span', { className: 'agy-meter-key' }, t('contextUsage')),
+                          h('span', { className: 'agy-meter-val' }, t('noUsageYet')),
+                        ),
+                      currentRow?.updatedAt
+                        ? h('div', { className: 'agy-meter-row' },
+                          h('span', { className: 'agy-meter-key' }, t('updatedAt')),
+                          h('span', { className: 'agy-meter-val' }, formatDateTime(currentRow.updatedAt)),
+                        )
+                        : null,
+                      currentRow?.createdAt
+                        ? h('div', { className: 'agy-meter-row' },
+                          h('span', { className: 'agy-meter-key' }, t('createdAt')),
+                          h('span', { className: 'agy-meter-val' }, formatDateTime(currentRow.createdAt)),
+                        )
+                        : null,
+                      activeWsName !== ''
+                        ? h('div', { className: 'agy-meter-row' },
+                          h('span', { className: 'agy-meter-key' }, t('workspace')),
+                          h('span', { className: 'agy-meter-val', title: activeCwd || activeWsName }, activeWsName),
+                        )
+                        : null,
+                      permTarget !== ''
+                        ? [
+                          h('div', { key: 'p-div', className: 'agy-meter-divider' }),
+                          h('div', { key: 'p-lbl', className: 'agy-meter-perm-label' },
+                            h('span', null, t('workspacePerm')),
+                            h('span', null, activePerm === 'auto'
+                              ? t('permAuto')
+                              : (activePerm === 'deny' ? t('permDeny') : t('permAsk'))),
+                          ),
+                          h('div', { key: 'p-seg', className: 'agy-perm-seg', role: 'radiogroup' },
+                            [
+                              { id: 'ask', label: t('permAsk') },
+                              { id: 'auto', label: t('permAuto') },
+                              { id: 'deny', label: t('permDeny') },
+                            ].map((opt) => h('button', {
+                              key: opt.id,
+                              type: 'button',
+                              className: activePerm === opt.id ? `active ${opt.id}` : '',
+                              role: 'radio',
+                              'aria-checked': activePerm === opt.id,
+                              onClick: () => void setWorkspacePermission(permTarget, opt.id, activeWsName || workspaceNameOf(activeCwd)),
+                            }, opt.label)),
+                          ),
+                        ]
+                        : null,
+                      h('div', { className: 'agy-meter-actions' },
+                        h('button', {
+                          type: 'button',
+                          className: 'agy-meter-act',
+                          disabled: copyingSession,
+                          onClick: () => {
+                            setMeterOpen(false)
+                            void copySessionTranscript(sessionId)
+                          },
+                        }, copyingSession ? t('copyingSession') : t('copySession')),
+                        h('button', {
+                          type: 'button',
+                          className: 'agy-meter-act',
+                          onClick: () => {
+                            setMeterOpen(false)
+                            void copySessionId(sessionId)
+                          },
+                        }, 'ID'),
+                      ),
+                      agent !== null
+                        ? [
+                          h('div', { key: 'a-div', className: 'agy-meter-divider' }),
+                          h('div', { key: 'a-ver', className: 'agy-meter-row' },
+                            h('span', { className: 'agy-meter-key' }, t('agentVersion')),
+                            h('span', { className: 'agy-meter-val' },
+                              `${agent.name} ${agent.version}`.trim()),
+                          ),
+                          h('div', { key: 'a-img', className: 'agy-meter-row' },
+                            h('span', { className: 'agy-meter-key' }, t('imageInput')),
+                            h('span', { className: 'agy-meter-val' },
+                              agent.image ? t('supported') : t('unsupported')),
+                          ),
+                        ]
+                        : null,
                     ),
-                    h('div', { className: 'agy-meter-bar' },
-                      h('div', {
-                        className: 'agy-meter-fill',
-                        style: { width: `${Math.min(percent, 100)}%` },
-                      }),
-                    ),
-                    h('div', { className: 'agy-meter-row' },
-                      h('span', { className: 'agy-meter-key' }, t('remaining')),
-                      h('span', { className: 'agy-meter-val' },
-                        formatTokens(Math.max(usage.size - usage.used, 0))),
-                    ),
-                    agent !== null
-                      ? h('div', { className: 'agy-meter-row' },
-                        h('span', { className: 'agy-meter-key' }, t('agentVersion')),
-                        h('span', { className: 'agy-meter-val' },
-                          `${agent.name} ${agent.version}`.trim()),
-                      )
-                      : null,
-                    agent !== null
-                      ? h('div', { className: 'agy-meter-row' },
-                        h('span', { className: 'agy-meter-key' }, t('imageInput')),
-                        h('span', { className: 'agy-meter-val' },
-                          agent.image ? t('supported') : t('unsupported')),
-                      )
-                      : null,
-                  ),
-                ]
-                : null,
-            )
+                  ]
+                  : null,
+              )
+            })()
             : null,
           sessionId !== null
             ? h('button', {
@@ -2972,6 +3398,7 @@ window.__ModuleLoader__.load({
           ),
         ),
         drawer,
+        toast !== '' ? h('div', { className: 'agy-toast', role: 'status' }, toast) : null,
       )
     }
 

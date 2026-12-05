@@ -287,6 +287,8 @@ class AgyConnection {
     this.replay = null
     /** True only while a replay is being captured. */
     this.replaying = false
+    /** Session id currently being replayed by `session/load`. */
+    this.replayingSessionId = null
     /** Serializes `session/load` replays so overlapping opens never clobber `this.replay`. */
     this.loadQueue = Promise.resolve()
     /** Serializes turns: agy handles one prompt at a time per session. */
@@ -392,11 +394,14 @@ class AgyConnection {
         if (cwd !== '') this.sessionCwds.set(row.sessionId, cwd)
         const workspace = meta.workspace || workspaceFromPath(cwd || row.cwd)
         const observed = meta.running === true || row.sessionId === this.busySessionId
+        const usage = getSessionUsage(this.config, row.sessionId)
         return {
           sessionId: row.sessionId,
           title,
           cwd: cwd || row.cwd || '',
-          updatedAt: row.updatedAt ?? '',
+          updatedAt: row.updatedAt || meta.updatedAt || '',
+          createdAt: meta.createdAt || '',
+          usage,
           running: markRunning(row.sessionId, observed),
           workspace,
           steps: meta.steps ?? 0,
@@ -504,7 +509,7 @@ class AgyConnection {
       // Clear stale metadata from the previous conversation so /live and /state
       // never paint an old title or token count onto a fresh conversation.
       this.lastTitle = ''
-      this.lastUsage = null
+      this.lastUsage = target ? getSessionUsage(this.config, adopted) : null
     }
     this.sessionId = adopted
     this.lastCwd = cwd
@@ -541,6 +546,7 @@ class AgyConnection {
       const captured = []
       this.replay = captured
       this.replaying = true
+      this.replayingSessionId = sessionId
       try {
         const response = await this.#request('session/load', {
           sessionId,
@@ -550,7 +556,7 @@ class AgyConnection {
         const adopted = response?.sessionId ?? sessionId
         if (this.sessionId !== adopted) {
           this.lastTitle = ''
-          this.lastUsage = null
+          this.lastUsage = getSessionUsage(this.config, adopted)
         }
         this.sessionId = adopted
         this.lastCwd = cwd
@@ -558,6 +564,7 @@ class AgyConnection {
         this.freshSessions.delete(adopted)
       } finally {
         this.replaying = false
+        this.replayingSessionId = null
         this.replay = null
       }
       this.emit({
@@ -619,6 +626,21 @@ class AgyConnection {
     if (update === null || typeof update !== 'object') return
     const kind = update.sessionUpdate
 
+    // Capture context usage even during replay so every opened session records
+    // its real token count into the persistent usage map.
+    if (kind === 'usage_update') {
+      const nextUsage = { used: Number(update.used) || 0, size: Number(update.size) || 0 }
+      const targetId = this.replaying ? (this.replayingSessionId ?? this.sessionId) : (this.busySessionId ?? this.sessionId)
+      if (targetId && nextUsage.size > 0) {
+        recordSessionUsage(this.config, targetId, nextUsage)
+      }
+      if (!this.replaying || targetId === this.sessionId) {
+        this.lastUsage = nextUsage
+        this.emit({ type: 'usage', ...this.lastUsage })
+      }
+      return
+    }
+
     // A replayed transcript is captured, not forwarded: the panel renders it as
     // history in one pass, and live subscribers must not see old turns arrive
     // as new output.
@@ -662,12 +684,6 @@ class AgyConnection {
         this.#appendLiveRow(this.busySessionId, { role: 'tool', ...toolRow })
       }
       this.emit({ type: 'tool', ...toolRow })
-      return
-    }
-    if (kind === 'usage_update') {
-      // `used` / `size` are the live context window, not a turn total.
-      this.lastUsage = { used: update.used ?? 0, size: update.size ?? 0 }
-      this.emit({ type: 'usage', ...this.lastUsage })
       return
     }
     if (kind === 'session_info_update') {
@@ -726,13 +742,55 @@ class AgyConnection {
     const allow = allowOnce ?? allowAlways
     const deny = options.find((option) => option.kind === 'reject_once')
       ?? options.find((option) => option.kind === 'reject_always')
+    const title = tool.title ?? tool.name ?? 'Permission required'
+    const detail = tool.rawInput ?? tool.args ?? null
+    const allowLabel = allowOnce !== undefined ? 'Allow once' : 'Always allow'
+    const standing = allowOnce === undefined && allowAlways !== undefined
+
+    // Check per-workspace permission policy before pausing for manual input.
+    const activeCwd = this.lastCwd || this.resolveKnownCwd(this.busySessionId ?? this.sessionId)
+    const activeWorkspace = workspaceFromPath(activeCwd)
+    const policy = getWorkspacePermission(readPreferences(this.config), activeCwd, activeWorkspace)
+    if (policy === 'auto' || policy === 'deny') {
+      const chosen = policy === 'auto' ? allow : deny
+      const decision = policy === 'auto' ? 'allowed' : 'denied'
+      if (chosen === undefined) {
+        this.#write({
+          jsonrpc: '2.0',
+          id: frame.id,
+          result: { outcome: { outcome: 'cancelled' } },
+        })
+      } else {
+        this.#write({
+          jsonrpc: '2.0',
+          id: frame.id,
+          result: { outcome: { outcome: 'selected', optionId: chosen.optionId } },
+        })
+      }
+      const event = {
+        type: 'permission',
+        requestId,
+        title,
+        detail,
+        allowLabel,
+        standing,
+        resolved: decision,
+        auto: true,
+      }
+      if (this.busySessionId !== null) {
+        this.#appendLiveRow(this.busySessionId, { role: 'permission', ...event })
+      }
+      this.emit(event)
+      return
+    }
+
     this.emit({
       type: 'permission',
       requestId,
-      title: tool.title ?? tool.name ?? 'Permission required',
-      detail: tool.rawInput ?? tool.args ?? null,
-      allowLabel: allowOnce !== undefined ? 'Allow once' : 'Always allow',
-      standing: allowOnce === undefined && allowAlways !== undefined,
+      title,
+      detail,
+      allowLabel,
+      standing,
     })
     this.pendingPermissions ??= new Map()
     this.pendingPermissions.set(requestId, { frame, allow, deny })
@@ -804,6 +862,15 @@ class AgyConnection {
         sessionId,
         prompt: [{ type: 'text', text }],
       }, TURN_TIMEOUT_MS)
+      if (result?.usage && typeof result.usage === 'object') {
+        const used = Number(result.usage.used ?? result.usage.totalTokens ?? 0)
+        const size = Number(result.usage.size ?? result.usage.contextSize ?? this.lastUsage?.size ?? 0)
+        if (Number.isFinite(used) && Number.isFinite(size) && size > 0) {
+          const nextUsage = { used, size }
+          recordSessionUsage(this.config, sessionId, nextUsage)
+          this.lastUsage = nextUsage
+        }
+      }
       invalidateSessions()
       this.emit({
         type: 'turn-end',
@@ -1313,8 +1380,101 @@ function workspaceLabel(raw) {
   return ''
 }
 
+/** Normalize a SQLite or ISO timestamp string into an ISO-8601 string when valid. */
+function normalizeIsoTime(raw) {
+  if (typeof raw !== 'string') return ''
+  const trimmed = raw.trim()
+  if (trimmed === '') return ''
+  const parsed = Date.parse(trimmed)
+  if (!Number.isFinite(parsed)) return trimmed
+  return new Date(parsed).toISOString()
+}
+
 /**
- * Read run state, title, and workspace from the summary database beside the agent store.
+ * Decode the protobuf `Timestamp` at field 7 of `conversation_summaries.raw_summary`.
+ *
+ * Antigravity stores `created_at` inside `raw_summary` (field 7 → message with
+ * varint `seconds` at field 1). Returns an ISO-8601 string or `''` on any
+ * malformed or unexpected bytes.
+ */
+function parseCreatedAt(rawSummary) {
+  if (!(rawSummary instanceof Uint8Array) || rawSummary.length === 0) return ''
+  const buf = rawSummary
+  const readVarint = (start) => {
+    let pos = start
+    let value = 0n
+    let shift = 0n
+    while (pos < buf.length && shift < 64n) {
+      const byte = buf[pos++]
+      value |= BigInt(byte & 0x7f) << shift
+      if ((byte & 0x80) === 0) return { value, next: pos }
+      shift += 7n
+    }
+    return null
+  }
+  let pos = 0
+  while (pos < buf.length) {
+    const tagRes = readVarint(pos)
+    if (tagRes === null) return ''
+    pos = tagRes.next
+    const field = Number(tagRes.value >> 3n)
+    const wire = Number(tagRes.value & 7n)
+    if (wire === 0) {
+      const v = readVarint(pos)
+      if (v === null) return ''
+      pos = v.next
+    } else if (wire === 1) {
+      pos += 8
+    } else if (wire === 2) {
+      const lenRes = readVarint(pos)
+      if (lenRes === null) return ''
+      const len = Number(lenRes.value)
+      pos = lenRes.next
+      if (len < 0 || pos + len > buf.length) return ''
+      if (field === 7) {
+        let sub = pos
+        const end = pos + len
+        while (sub < end) {
+          const subTag = readVarint(sub)
+          if (subTag === null) break
+          sub = subTag.next
+          const subField = Number(subTag.value >> 3n)
+          const subWire = Number(subTag.value & 7n)
+          if (subWire === 0) {
+            const sv = readVarint(sub)
+            if (sv === null) break
+            sub = sv.next
+            if (subField === 1) {
+              const sec = Number(sv.value)
+              if (Number.isFinite(sec) && sec > 1_500_000_000 && sec < 4_102_444_800) {
+                return new Date(sec * 1000).toISOString()
+              }
+            }
+          } else if (subWire === 1) {
+            sub += 8
+          } else if (subWire === 2) {
+            const sl = readVarint(sub)
+            if (sl === null) break
+            sub = sl.next + Number(sl.value)
+          } else if (subWire === 5) {
+            sub += 4
+          } else {
+            break
+          }
+        }
+      }
+      pos += len
+    } else if (wire === 5) {
+      pos += 4
+    } else {
+      return ''
+    }
+  }
+  return ''
+}
+
+/**
+ * Read run state, title, timestamps, and workspace from the summary database beside the agent store.
  *
  * The file is opened read-only and every failure degrades to an empty map: the
  * conversation list must survive a locked, missing, or schema-changed database.
@@ -1332,10 +1492,18 @@ function readSummaryExtras(config) {
     const { DatabaseSync } = require('node:sqlite')
     const db = new DatabaseSync(file, { readOnly: true })
     try {
-      const rows = db.prepare(
-        'SELECT conversation_id, title, status, not_fully_idle, step_count, workspace_uris'
-        + ' FROM conversation_summaries',
-      ).all()
+      let rows
+      try {
+        rows = db.prepare(
+          'SELECT conversation_id, title, status, not_fully_idle, step_count, workspace_uris, last_modified_time, raw_summary'
+          + ' FROM conversation_summaries',
+        ).all()
+      } catch {
+        rows = db.prepare(
+          'SELECT conversation_id, title, status, not_fully_idle, step_count, workspace_uris'
+          + ' FROM conversation_summaries',
+        ).all()
+      }
       for (const row of rows) {
         const status = typeof row.status === 'string' ? row.status : ''
         extras.set(row.conversation_id, {
@@ -1344,6 +1512,8 @@ function readSummaryExtras(config) {
           workspace: workspaceLabel(row.workspace_uris),
           cwd: workspaceCwdFromUris(row.workspace_uris),
           steps: Number(row.step_count) || 0,
+          updatedAt: normalizeIsoTime(row.last_modified_time),
+          createdAt: parseCreatedAt(row.raw_summary),
         })
       }
     } finally {
@@ -1408,28 +1578,77 @@ async function readJson(req, limit = 65536) {
 }
 
 /**
- * Persistent view preferences: hidden conversations and collapsed workspaces.
+ * Persistent view preferences: hidden conversations, collapsed workspaces, and
+ * per-workspace permission policies (`ask` | `auto` | `deny`).
  *
  * Stored beside the plugin's own data rather than in the agent's store, because
  * these are this panel's opinions, not Antigravity's. A missing or corrupt file
  * degrades to empty sets so the panel always opens.
  */
+const VALID_WORKSPACE_PERMS = new Set(['ask', 'auto', 'deny'])
+
+function dataBaseDir(config) {
+  return config?.dataDir?.trim() || join(homedir(), '.dsh', 'dsh2agy')
+}
+
 function preferencesFile(config) {
-  const base = config.dataDir?.trim()
-    || join(homedir(), '.dsh', 'dsh2agy')
-  return join(base, 'preferences.json')
+  return join(dataBaseDir(config), 'preferences.json')
+}
+
+/** Normalize a workspace path or label into a stable lookup key for permissions. */
+function workspacePermKey(raw) {
+  if (typeof raw !== 'string') return ''
+  const trimmed = raw.trim()
+  if (trimmed === '') return ''
+  const looksLikePath = trimmed.startsWith('file://')
+    || trimmed.includes('/')
+    || trimmed.includes('\\')
+    || /^[a-zA-Z]:/.test(trimmed)
+  if (looksLikePath) {
+    const norm = normalizeCwd(trimmed)
+    if (norm !== '') return process.platform === 'win32' ? norm.toLowerCase() : norm
+  }
+  return trimmed.toLowerCase()
+}
+
+/** Resolve the effective permission policy (`ask` | `auto` | `deny`) for a workspace. */
+function getWorkspacePermission(prefs, cwd, workspace) {
+  const map = prefs?.workspacePermissions
+  if (map === null || typeof map !== 'object') return 'ask'
+  const candidates = []
+  const cwdKey = workspacePermKey(cwd)
+  if (cwdKey !== '') candidates.push(cwdKey)
+  const wsKey = workspacePermKey(workspace)
+  if (wsKey !== '' && !candidates.includes(wsKey)) candidates.push(wsKey)
+  const derivedWs = workspacePermKey(workspaceFromPath(cwd))
+  if (derivedWs !== '' && !candidates.includes(derivedWs)) candidates.push(derivedWs)
+  for (const key of candidates) {
+    const val = map[key]
+    if (val === 'auto' || val === 'deny') return val
+  }
+  return 'ask'
 }
 
 /** Read the preference sets, tolerating any failure. */
 function readPreferences(config) {
-  const empty = { hidden: new Set(), collapsed: new Set() }
+  const empty = { hidden: new Set(), collapsed: new Set(), workspacePermissions: {} }
   try {
     const file = preferencesFile(config)
     if (!existsSync(file)) return empty
     const parsed = JSON.parse(readFileSync(file, 'utf8'))
+    const workspacePermissions = {}
+    if (parsed.workspacePermissions && typeof parsed.workspacePermissions === 'object') {
+      for (const [k, v] of Object.entries(parsed.workspacePermissions)) {
+        const key = workspacePermKey(k)
+        if (key !== '' && (v === 'auto' || v === 'deny')) {
+          workspacePermissions[key] = v
+        }
+      }
+    }
     return {
       hidden: new Set(Array.isArray(parsed.hidden) ? parsed.hidden.filter((v) => typeof v === 'string') : []),
       collapsed: new Set(Array.isArray(parsed.collapsed) ? parsed.collapsed.filter((v) => typeof v === 'string') : []),
+      workspacePermissions,
     }
   } catch {
     return empty
@@ -1439,14 +1658,246 @@ function readPreferences(config) {
 /** Write the preference sets atomically; a failed write leaves the old file. */
 function writePreferences(config, prefs) {
   const file = preferencesFile(config)
+  const cleanPerms = {}
+  if (prefs.workspacePermissions && typeof prefs.workspacePermissions === 'object') {
+    for (const key of Object.keys(prefs.workspacePermissions).sort()) {
+      const val = prefs.workspacePermissions[key]
+      if (val === 'auto' || val === 'deny') cleanPerms[key] = val
+    }
+  }
   const payload = JSON.stringify({
     hidden: [...prefs.hidden].sort(),
     collapsed: [...prefs.collapsed].sort(),
+    workspacePermissions: cleanPerms,
   }, null, 2)
   mkdirSync(dirname(file), { recursive: true })
   const temp = `${file}.tmp`
   writeFileSync(temp, payload, 'utf8')
   renameSync(temp, file)
+}
+
+/*
+ * Per-session token usage persistence (`usage-cache.json`).
+ *
+ * Antigravity does not store token counts in `conversation_summaries.db`, only
+ * emitting `usage_update` during `session/load` replay and live turns. Saving
+ * each observed `{ used, size }` lets the drawer and info panel show token
+ * usage across switches and restarts without re-replaying every conversation.
+ */
+const usageStore = {
+  file: '',
+  map: new Map(),
+}
+
+function usageFile(config) {
+  return join(dataBaseDir(config), 'usage-cache.json')
+}
+
+function ensureUsageStore(config) {
+  const file = usageFile(config)
+  if (usageStore.file === file) return usageStore.map
+  const map = new Map()
+  try {
+    if (existsSync(file)) {
+      const parsed = JSON.parse(readFileSync(file, 'utf8'))
+      if (parsed && typeof parsed === 'object') {
+        for (const [id, entry] of Object.entries(parsed)) {
+          const used = Number(entry?.used)
+          const size = Number(entry?.size)
+          if (typeof id === 'string' && id !== '' && Number.isFinite(used) && Number.isFinite(size) && size > 0) {
+            map.set(id, { used, size, updatedAt: typeof entry?.updatedAt === 'string' ? entry.updatedAt : '' })
+          }
+        }
+      }
+    }
+  } catch {
+    // A corrupt cache starts empty rather than failing the plugin.
+  }
+  usageStore.file = file
+  usageStore.map = map
+  return map
+}
+
+function getSessionUsage(config, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return null
+  const entry = ensureUsageStore(config).get(sessionId)
+  return entry ? { used: entry.used, size: entry.size } : null
+}
+
+function recordSessionUsage(config, sessionId, usage) {
+  if (typeof sessionId !== 'string' || sessionId === '' || !usage) return
+  const used = Number(usage.used)
+  const size = Number(usage.size)
+  if (!Number.isFinite(used) || used < 0 || !Number.isFinite(size) || size <= 0) return
+  const map = ensureUsageStore(config)
+  const prev = map.get(sessionId)
+  if (prev && prev.used === used && prev.size === size) return
+  map.set(sessionId, { used, size, updatedAt: new Date().toISOString() })
+  if (Array.isArray(sessionCache.rows)) {
+    const cachedRow = sessionCache.rows.find((row) => row.sessionId === sessionId)
+    if (cachedRow) cachedRow.usage = { used, size }
+  }
+  try {
+    const file = usageFile(config)
+    const obj = {}
+    for (const [id, entry] of map.entries()) obj[id] = entry
+    mkdirSync(dirname(file), { recursive: true })
+    const temp = `${file}.tmp`
+    writeFileSync(temp, JSON.stringify(obj, null, 2), 'utf8')
+    renameSync(temp, file)
+  } catch {
+    // Disk write failures should never break a live turn.
+  }
+}
+
+/** Compact token count label for Markdown exports (e.g. `397.3k`). */
+function formatTokensShort(n) {
+  const num = Number(n) || 0
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`
+  if (num >= 1_000) return `${(num / 1_000).toFixed(1)}k`
+  return String(num)
+}
+
+/** Format an ISO timestamp in local readable form (`YYYY-MM-DD HH:mm:ss`). */
+function formatLocalDateTime(iso) {
+  if (typeof iso !== 'string' || iso.trim() === '') return ''
+  const ms = Date.parse(iso)
+  if (!Number.isFinite(ms)) return iso
+  const d = new Date(ms)
+  const pad = (v) => String(v).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} `
+    + `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+}
+
+/** Collect metadata (title, workspace, timestamps, usage, permission) for one session. */
+function sessionMetaFor(config, agent, sessionId) {
+  const cached = Array.isArray(sessionCache.rows)
+    ? sessionCache.rows.find((row) => row.sessionId === sessionId)
+    : undefined
+  const extra = readSummaryExtras(config).get(sessionId)
+  const isCurrent = agent?.sessionId === sessionId
+  const cwd = normalizeCwd(isCurrent ? agent.lastCwd : '')
+    || normalizeCwd(cached?.cwd)
+    || normalizeCwd(extra?.cwd)
+    || (isCurrent ? normalizeCwd(config.cwd) : '')
+  const workspace = cached?.workspace || extra?.workspace || workspaceFromPath(cwd)
+  const title = (isCurrent && agent.lastTitle)
+    || cached?.title
+    || extra?.title
+    || (sessionId ? sessionId.slice(0, 8) : '')
+  const createdAt = cached?.createdAt || extra?.createdAt || ''
+  const updatedAt = cached?.updatedAt || extra?.updatedAt || ''
+  const usage = (isCurrent && agent.lastUsage && agent.lastUsage.size > 0 ? agent.lastUsage : null)
+    || getSessionUsage(config, sessionId)
+    || cached?.usage
+    || null
+  const steps = extra?.steps ?? cached?.steps ?? 0
+  const prefs = readPreferences(config)
+  const workspacePermission = getWorkspacePermission(prefs, cwd, workspace)
+  return {
+    sessionId,
+    title,
+    cwd,
+    workspace,
+    createdAt,
+    updatedAt,
+    steps,
+    usage,
+    workspacePermission,
+  }
+}
+
+/** Format one conversation's transcript rows into clean, copy-ready Markdown. */
+function formatTranscriptMarkdown(meta, rows, maxBytes = 0) {
+  const list = Array.isArray(rows) ? rows : []
+  const headerLines = [`# ${meta?.title || meta?.sessionId || 'Antigravity 会话'}`, '']
+  if (meta?.sessionId) headerLines.push(`- **会话 ID**: \`${meta.sessionId}\``)
+  if (meta?.workspace || meta?.cwd) {
+    const ws = meta.workspace && meta.cwd
+      ? `${meta.workspace} (\`${meta.cwd}\`)`
+      : (meta.workspace || `\`${meta.cwd}\``)
+    headerLines.push(`- **工作区**: ${ws}`)
+  }
+  if (meta?.createdAt) headerLines.push(`- **创建时间**: ${formatLocalDateTime(meta.createdAt)}`)
+  if (meta?.updatedAt) headerLines.push(`- **更新时间**: ${formatLocalDateTime(meta.updatedAt)}`)
+  if (meta?.usage && meta.usage.size > 0) {
+    const pct = Math.min(100, (meta.usage.used / meta.usage.size) * 100).toFixed(1)
+    headerLines.push(
+      `- **上下文用量**: ${formatTokensShort(meta.usage.used)} / ${formatTokensShort(meta.usage.size)} tok (${pct}%)`,
+    )
+  }
+  headerLines.push(`- **消息条数**: ${list.length}`)
+  headerLines.push('', '---', '')
+  const header = headerLines.join('\n')
+
+  // Merge consecutive agent/thought chunks so exported prose reads cleanly.
+  const merged = []
+  for (const row of list) {
+    if (!row || typeof row !== 'object') continue
+    const prev = merged[merged.length - 1]
+    if (prev && prev.role === row.role && (row.role === 'agent' || row.role === 'thought')) {
+      prev.text = `${prev.text || ''}${row.text || ''}`
+    } else {
+      merged.push({ ...row })
+    }
+  }
+
+  const sections = []
+  for (const row of merged) {
+    if (row.role === 'user') {
+      sections.push(`## 用户\n\n${(row.text || '').trim()}\n`)
+    } else if (row.role === 'agent') {
+      sections.push(`## Antigravity\n\n${(row.text || '').trim()}\n`)
+    } else if (row.role === 'thought') {
+      const body = (row.text || '').trim()
+      if (body !== '') sections.push(`<details>\n<summary>思考过程</summary>\n\n${body}\n\n</details>\n`)
+    } else if (row.role === 'tool') {
+      const status = row.status ? ` (${row.status})` : ''
+      const out = typeof row.output === 'string' && row.output.trim() !== ''
+        ? `\n\n\`\`\`\n${row.output.trim().slice(0, 600)}\n\`\`\``
+        : ''
+      sections.push(`> **[工具]** ${row.title || 'tool'}${status}${out}\n`)
+    } else if (row.role === 'permission') {
+      const decision = row.resolved === 'allowed'
+        ? (row.auto ? '已自动允许' : '已允许')
+        : (row.resolved === 'denied' ? (row.auto ? '已自动拒绝' : '已拒绝') : '待审批')
+      sections.push(`> **[审批]** ${row.title || '命令'} — ${decision}\n`)
+    } else if (row.role === 'note') {
+      const note = (row.text || '').trim()
+      if (note !== '') sections.push(`> *${note}*\n`)
+    }
+  }
+
+  const full = header + sections.join('\n')
+  if (!(maxBytes > 0) || Buffer.byteLength(full, 'utf8') <= maxBytes) {
+    return { markdown: full, truncated: false }
+  }
+
+  const notice = '> ⚠️ 会话较长，已自动保留最新部分（完整内容请在桌面端复制）。\n\n'
+  const budget = Math.max(0, maxBytes - Buffer.byteLength(header + notice, 'utf8'))
+  const kept = []
+  let usedBytes = 0
+  for (let i = sections.length - 1; i >= 0; i--) {
+    const piece = sections[i] + '\n'
+    const bytes = Buffer.byteLength(piece, 'utf8')
+    if (usedBytes + bytes > budget) {
+      if (kept.length === 0 && budget > 120) {
+        // Slice tail of the newest section so even one huge message fits safely.
+        let tail = sections[i]
+        while (Buffer.byteLength(tail, 'utf8') > budget - 32 && tail.length > 64) {
+          tail = tail.slice(Math.floor(tail.length * 0.25))
+        }
+        kept.push('…\n' + tail)
+      }
+      break
+    }
+    kept.unshift(sections[i])
+    usedBytes += bytes
+  }
+  return {
+    markdown: header + notice + kept.join('\n'),
+    truncated: true,
+  }
 }
 
 /**
@@ -1700,16 +2151,24 @@ export function apply(ctx, config = {}) {
     handler: (req, res) => {
       if (guard(req, res)) return
       const runningSessions = collectRunningSessions(settings, connection)
+      const activeId = connection?.sessionId ?? null
+      const meta = activeId ? sessionMetaFor(settings, connection, activeId) : null
+      const activeCwd = connection?.lastCwd || meta?.cwd || ''
+      const activeWs = workspaceFromPath(activeCwd) || meta?.workspace || ''
+      const prefs = readPreferences(settings)
       sendJson(res, 200, {
-        running: connection?.sessionId !== null,
+        running: activeId !== null,
         busy: connection?.busySessionId !== null,
         queueDepth: connection?.pendingTurns ?? 0,
-        sessionId: connection?.sessionId ?? null,
-        cwd: connection?.lastCwd ?? '',
-        workspace: workspaceFromPath(connection?.lastCwd ?? ''),
+        sessionId: activeId,
+        cwd: activeCwd,
+        workspace: activeWs,
         agyPath: settings.agyPath,
-        usage: connection?.lastUsage ?? null,
-        title: connection?.lastTitle ?? '',
+        usage: connection?.lastUsage ?? meta?.usage ?? null,
+        title: connection?.lastTitle || meta?.title || '',
+        createdAt: meta?.createdAt ?? '',
+        updatedAt: meta?.updatedAt ?? '',
+        workspacePermission: getWorkspacePermission(prefs, activeCwd || settings.cwd, activeWs),
         agent: connection?.agentInfo ?? null,
         version: BUNDLE_VERSION,
         clientBuild,
@@ -1745,19 +2204,28 @@ export function apply(ctx, config = {}) {
         events = eventLog.filter((entry) => entry.seq > cursor).map((entry) => entry.event)
       }
 
+      const activeId = connection?.sessionId ?? null
+      const meta = activeId ? sessionMetaFor(settings, connection, activeId) : null
+      const activeCwd = connection?.lastCwd || meta?.cwd || ''
+      const activeWs = workspaceFromPath(activeCwd) || meta?.workspace || ''
+      const prefs = readPreferences(settings)
+
       sendJson(res, 200, {
         cursor: eventSeq,
         events,
         resync,
         version: BUNDLE_VERSION,
-        running: connection?.sessionId !== null,
+        running: activeId !== null,
         busy: connection?.busySessionId !== null,
         queueDepth: connection?.pendingTurns ?? 0,
-        sessionId: connection?.sessionId ?? null,
-        cwd: connection?.lastCwd ?? '',
-        workspace: workspaceFromPath(connection?.lastCwd ?? ''),
-        usage: connection?.lastUsage ?? null,
-        title: connection?.lastTitle ?? '',
+        sessionId: activeId,
+        cwd: activeCwd,
+        workspace: activeWs,
+        usage: connection?.lastUsage ?? meta?.usage ?? null,
+        title: connection?.lastTitle || meta?.title || '',
+        createdAt: meta?.createdAt ?? '',
+        updatedAt: meta?.updatedAt ?? '',
+        workspacePermission: getWorkspacePermission(prefs, activeCwd || settings.cwd, activeWs),
         agent: connection?.agentInfo ?? null,
         runningSessions: collectRunningSessions(settings, connection),
       })
@@ -1804,6 +2272,7 @@ export function apply(ctx, config = {}) {
             defaultCwd,
             hidden: [],
             collapsed: [],
+            workspacePermissions: readPreferences(settings).workspacePermissions,
             totalSessions: 0,
           })
           return
@@ -1849,6 +2318,10 @@ export function apply(ctx, config = {}) {
         }
         const workspaces = [...wsMap.values()]
           .filter((ws) => ws.cwd !== '')
+          .map((ws) => ({
+            ...ws,
+            permission: getWorkspacePermission(prefs, ws.cwd, ws.name),
+          }))
           .sort((a, b) => String(b.latestAt).localeCompare(String(a.latestAt)))
 
         const visible = sessions.filter((row) => row.hidden !== true)
@@ -1924,29 +2397,40 @@ export function apply(ctx, config = {}) {
          * so repeating it 350 times only bloats the payload the phone has to
          * pull across its request bridge.
          */
-        const slim = (row, withWorkspace) => ({
-          sessionId: row.sessionId,
-          title: row.title,
-          ...(withWorkspace ? { workspace: row.workspace } : {}),
-          steps: row.steps,
-          updatedAt: row.updatedAt,
-          running: row.running === true,
-          hidden: row.hidden === true,
-        })
+        const slim = (row, withWorkspace) => {
+          const usage = row.usage && row.usage.size > 0
+            ? { used: row.usage.used, size: row.usage.size }
+            : getSessionUsage(settings, row.sessionId)
+          return {
+            sessionId: row.sessionId,
+            title: row.title,
+            ...(withWorkspace ? { workspace: row.workspace } : {}),
+            steps: row.steps,
+            updatedAt: row.updatedAt,
+            ...(row.createdAt ? { createdAt: row.createdAt } : {}),
+            ...(usage && usage.size > 0 ? { usage } : {}),
+            running: row.running === true,
+            hidden: row.hidden === true,
+          }
+        }
         /*
          * `groups` already carries every row, so sending `sessions` as well
          * doubles the payload. With 350+ conversations that reached 126 KB,
          * which the phone's request bridge failed on. `slim=1` asks for the
          * grouped form only; the desktop panel still gets both.
          */
-        const grouped = groups.map((group) => ({
-          workspace: group.workspace,
-          cwd: wsMap.get(group.workspace)?.cwd || '',
-          running: group.running,
-          latestAt: group.latestAt,
-          // The group key is the workspace; repeating it per row is dead weight.
-          sessions: (group.sessions ?? []).map((row) => slim(row, false)),
-        }))
+        const grouped = groups.map((group) => {
+          const groupCwd = wsMap.get(group.workspace)?.cwd || ''
+          return {
+            workspace: group.workspace,
+            cwd: groupCwd,
+            permission: getWorkspacePermission(prefs, groupCwd, group.workspace),
+            running: group.running,
+            latestAt: group.latestAt,
+            // The group key is the workspace; repeating it per row is dead weight.
+            sessions: (group.sessions ?? []).map((row) => slim(row, false)),
+          }
+        })
         const hiddenRows = sessions.filter((row) => row.hidden === true)
         const body = {
           groups: grouped,
@@ -1955,6 +2439,7 @@ export function apply(ctx, config = {}) {
           hidden: hiddenRows.map((row) => slim(row, true)),
           hiddenIds: hiddenRows.map((row) => row.sessionId),
           collapsed: [...prefs.collapsed],
+          workspacePermissions: prefs.workspacePermissions,
           current: agent.sessionId,
           running: runningSessions.length,
           runningSessions,
@@ -2007,6 +2492,28 @@ export function apply(ctx, config = {}) {
         prefs.collapsed.delete(target)
       } else if (action === 'show-all') {
         prefs.hidden.clear()
+      } else if (action === 'workspace-permission' && target !== '') {
+        const value = typeof body.value === 'string' ? body.value.trim() : ''
+        if (!VALID_WORKSPACE_PERMS.has(value)) {
+          sendJson(res, 400, { error: 'invalid workspace permission (expected ask, auto, or deny)' })
+          return
+        }
+        const key = workspacePermKey(target)
+        if (key === '') {
+          sendJson(res, 400, { error: 'invalid target' })
+          return
+        }
+        const altWorkspace = typeof body.workspace === 'string' ? workspacePermKey(body.workspace) : ''
+        const derivedWorkspace = workspacePermKey(workspaceFromPath(target))
+        if (value === 'ask') {
+          delete prefs.workspacePermissions[key]
+          if (altWorkspace !== '') delete prefs.workspacePermissions[altWorkspace]
+          if (derivedWorkspace !== '') delete prefs.workspacePermissions[derivedWorkspace]
+        } else {
+          prefs.workspacePermissions[key] = value
+          if (altWorkspace !== '' && altWorkspace !== key) delete prefs.workspacePermissions[altWorkspace]
+          if (derivedWorkspace !== '' && derivedWorkspace !== key) delete prefs.workspacePermissions[derivedWorkspace]
+        }
       } else {
         sendJson(res, 400, { error: 'unknown action' })
         return
@@ -2020,6 +2527,7 @@ export function apply(ctx, config = {}) {
       sendJson(res, 200, {
         hidden: [...prefs.hidden].sort(),
         collapsed: [...prefs.collapsed].sort(),
+        workspacePermissions: prefs.workspacePermissions,
       })
     },
   }), 'dsh2agy: POST preferences')
@@ -2212,6 +2720,67 @@ export function apply(ctx, config = {}) {
       }
     },
   }), 'dsh2agy: GET history')
+
+  // Export one conversation as copy-ready Markdown, respecting any running turn.
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/export`,
+    handler: async (req, res) => {
+      if (guard(req, res)) return
+      const requestUrl = new URL(String(req.url ?? '/'), 'http://localhost')
+      const sessionId = (requestUrl.searchParams.get('sessionId') ?? '').trim()
+      if (sessionId === '') {
+        sendJson(res, 400, { error: 'sessionId is required' })
+        return
+      }
+      const rawMaxBytes = Number(requestUrl.searchParams.get('maxBytes'))
+      const maxBytes = Number.isFinite(rawMaxBytes) && rawMaxBytes > 512 ? Math.floor(rawMaxBytes) : 0
+      try {
+        const agent = ensure()
+        const cached = historyCache.get(sessionId)
+        let rows = null
+        if (agent.busySessionId !== null) {
+          if (agent.busySessionId === sessionId) {
+            const base = Array.isArray(cached?.rows) ? cached.rows : []
+            rows = [...base, ...agent.getLiveRows(sessionId)]
+          } else if (cached !== undefined && Array.isArray(cached.rows) && cached.rows.length > 0) {
+            rows = cached.rows
+          } else {
+            sendJson(res, 409, {
+              error: '另一段会话正在运行中，暂无法载入未缓存会话的内容；请等待完成或先点击停止。',
+              busySessionId: agent.busySessionId,
+            })
+            return
+          }
+        } else if (cached !== undefined && Array.isArray(cached.rows) && cached.rows.length > 0) {
+          rows = cached.rows
+        } else {
+          const loaded = await refreshHistory(agent, sessionId)
+          if (!loaded || !Array.isArray(loaded.rows)) {
+            sendJson(res, 502, { error: loaded?.error || '会话内容载入失败，请稍后重试。' })
+            return
+          }
+          rows = loaded.rows
+        }
+        const meta = sessionMetaFor(settings, agent, sessionId)
+        const { markdown, truncated } = formatTranscriptMarkdown(meta, rows, maxBytes)
+        sendJson(res, 200, {
+          sessionId,
+          title: meta.title,
+          workspace: meta.workspace,
+          cwd: meta.cwd,
+          createdAt: meta.createdAt,
+          updatedAt: meta.updatedAt,
+          usage: meta.usage,
+          total: rows.length,
+          truncated,
+          markdown,
+        })
+      } catch (error) {
+        sendJson(res, 502, { error: String(error?.message ?? error) })
+      }
+    },
+  }), 'dsh2agy: GET export')
 
   // One operation, two callers: the model reaches the same agent through this
   // tool, and the panel reaches it through the routes above. Neither path

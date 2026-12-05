@@ -204,6 +204,105 @@
   .menu-item:active { background: var(--surface);
                       border-color: color-mix(in srgb, var(--text) 26%, transparent);
                       transform: scale(.97); }
+  .menu-item[disabled] { opacity: .45; }
+
+  /* workspace permission: a quiet shield beside the group's new-conversation button */
+  .group-perm { width: 34px; height: 34px; flex: none; display: inline-flex;
+                align-items: center; justify-content: center; border: 0;
+                border-radius: 9999px; background: none; color: var(--muted);
+                position: relative; }
+  .group-perm:active { background: var(--raise); color: var(--text); }
+  .group-perm.set { color: var(--text-2); }
+  .group-perm.set::after { content: ''; position: absolute; top: 7px; right: 7px;
+                           width: 5px; height: 5px; border-radius: 50%;
+                           background: var(--primary); }
+  .group-perm.set.auto { color: var(--primary); }
+  .group-perm.set.deny { color: var(--danger); }
+  .group-perm.set.deny::after { background: var(--danger); }
+
+  /* stacks above the drawer (z 40/41) rather than replacing it */
+  .perm-layer { position: absolute; inset: 0; z-index: 48; }
+  .perm-layer .backdrop { position: absolute; }
+  .perm-sheet { position: absolute; left: 8px; right: 8px;
+                bottom: max(8px, env(safe-area-inset-bottom)); z-index: 49;
+                display: flex; flex-direction: column;
+                border-radius: 20px; background: var(--bg);
+                box-shadow: 0 12px 40px color-mix(in srgb, var(--text) 24%, transparent),
+                            0 2px 10px color-mix(in srgb, var(--text) 10%, transparent);
+                overflow: hidden; animation: sheet-up 200ms cubic-bezier(.16,1,.3,1); }
+  .perm-sheet-head { flex: none; display: flex; align-items: center; gap: 8px;
+                     min-height: 52px; padding: 10px 8px 10px 18px;
+                     border-bottom: 1px solid var(--edge); }
+  .perm-sheet-titles { flex: 1; min-width: 0; }
+  .perm-sheet-title { font-size: 16px; font-weight: 700; color: var(--text);
+                      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .perm-sheet-sub { margin-top: 2px; font-size: 11.5px; color: var(--muted);
+                    font-family: var(--mono);
+                    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .perm-sheet-list { padding: 8px; }
+  .perm-opt { display: flex; align-items: flex-start; gap: 10px; width: 100%;
+              padding: 12px; border: 0; border-radius: 12px; background: none;
+              color: var(--text); font: inherit; text-align: left; }
+  .perm-opt:active { background: var(--surface); }
+  .perm-opt.active { background: var(--raise); }
+  .perm-opt-body { flex: 1; min-width: 0; }
+  .perm-opt-name { font-size: 15px; font-weight: 500; color: var(--text); }
+  .perm-opt-name.auto { color: var(--primary); }
+  .perm-opt-name.deny { color: var(--danger); }
+  .perm-opt-desc { margin-top: 2px; font-size: 12px; line-height: 1.45;
+                   color: var(--muted); }
+  .perm-opt-check { flex: none; font-size: 15px; font-weight: 700;
+                    color: var(--primary); }
+
+  /* session facts: the exact numbers a row cannot fit */
+  .info-sheet { position: absolute; left: 8px; right: 8px;
+                bottom: max(8px, env(safe-area-inset-bottom)); z-index: 49;
+                display: flex; flex-direction: column;
+                border-radius: 20px; background: var(--bg);
+                box-shadow: 0 12px 40px color-mix(in srgb, var(--text) 24%, transparent),
+                            0 2px 10px color-mix(in srgb, var(--text) 10%, transparent);
+                overflow: hidden; animation: sheet-up 200ms cubic-bezier(.16,1,.3,1); }
+  .info-head { flex: none; display: flex; align-items: center; gap: 8px;
+               min-height: 52px; padding: 10px 8px 10px 18px;
+               border-bottom: 1px solid var(--edge); }
+  .info-titles { flex: 1; min-width: 0; }
+  .info-title { font-size: 16px; font-weight: 700; color: var(--text);
+                overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .info-sub { margin-top: 2px; font-size: 11.5px; color: var(--muted);
+              overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .info-list { padding: 6px 14px 12px; }
+  .info-row { display: flex; align-items: baseline; gap: 14px;
+              padding: 9px 0; border-bottom: 1px solid var(--hair);
+              font-size: 13.5px; }
+  .info-row:last-child { border-bottom: 0; }
+  .info-key { flex: none; width: 76px; color: var(--muted); }
+  .info-val { flex: 1; min-width: 0; color: var(--text); text-align: right;
+              overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+  .info-val.mono { font-family: var(--mono); font-size: 12.5px; }
+  .info-bar { height: 4px; margin: 2px 0 8px; border-radius: 9999px;
+              background: var(--raise); overflow: hidden; }
+  .info-bar-fill { height: 100%; border-radius: 9999px; background: var(--primary);
+                   transition: width .3s ease-out; }
+  .info-bar-fill.warn { background: var(--danger); }
+  .info-actions { flex: none; display: flex; gap: 8px; padding: 0 14px 14px; }
+  .info-btn { flex: 1; height: 42px; border: 0; border-radius: 12px;
+              background: var(--surface); color: var(--text);
+              font: inherit; font-size: 14px; font-weight: 500; }
+  .info-btn:active { background: var(--raise); }
+  .info-btn.primary { background: var(--primary); color: var(--bg); font-weight: 600; }
+  .info-btn.primary:active { opacity: .88; }
+
+  /* a one-line receipt for an action whose result is otherwise invisible */
+  .toast { position: fixed; left: 50%; bottom: calc(96px + env(safe-area-inset-bottom));
+           z-index: 70; max-width: calc(100% - 48px);
+           padding: 9px 16px; border-radius: 9999px;
+           background: color-mix(in srgb, var(--text) 88%, transparent);
+           color: var(--bg); font-size: 13px; font-weight: 500; line-height: 1.35;
+           text-align: center; overflow-wrap: anywhere;
+           transform: translateX(-50%);
+           animation: toast-in 160ms cubic-bezier(.16,1,.3,1); }
+  @keyframes toast-in { from { opacity: 0; transform: translate(-50%, 6px); }
+                        to { opacity: 1; transform: translate(-50%, 0); } }
 
   .drawer-foot { flex: none; padding: 10px 14px calc(12px + env(safe-area-inset-bottom)); }
   .new-btn { display: flex; align-items: center; justify-content: center; gap: 8px;
@@ -1710,6 +1809,93 @@
     if (!drawerOpen) overlayHost.innerHTML = ''
   }
 
+  function permLabel(value) {
+    if (value === 'auto') return '自动允许'
+    if (value === 'deny') return '一律拒绝'
+    return '每次询问'
+  }
+
+  function permDescription(value) {
+    if (value === 'auto') return '命令直接执行，不再逐条打断你；风险由你自己承担。'
+    if (value === 'deny') return '命令一律拒绝，代理只能读文件、不能执行。'
+    return '每条命令先在对话里弹出审批卡片，由你决定允许还是拒绝。'
+  }
+
+  /**
+   * Pick the approval policy for one workspace.
+   *
+   * This is the phone's copy of the desktop shield menu: the host stores one
+   * policy per workspace, so a change here is visible on the desktop too.
+   *
+   * Opened from inside the drawer, so it stacks on top of the drawer instead of
+   * replacing it — closing the sheet must put the reader back on the same list,
+   * at the same scroll position, not on a blank overlay.
+   */
+  function openPermissionSheet(targetCwd, label, current) {
+    var existing = document.getElementById('dsh2agy-perm-sheet')
+    if (existing !== null) existing.remove()
+
+    var layer = el('div', 'perm-layer')
+    layer.id = 'dsh2agy-perm-sheet'
+
+    var openedAt = Date.now()
+    var backdrop = el('div', 'backdrop')
+    backdrop.onclick = function () {
+      if (Date.now() - openedAt < 260) return
+      layer.remove()
+    }
+    layer.appendChild(backdrop)
+
+    var sheet = el('section', 'perm-sheet')
+    var head = el('div', 'perm-sheet-head')
+    var titles = el('div', 'perm-sheet-titles')
+    titles.appendChild(el('div', 'perm-sheet-title', '工作区权限'))
+    titles.appendChild(el('div', 'perm-sheet-sub', label || targetCwd))
+    head.appendChild(titles)
+    var closeBtn = el('button', 'icon-btn')
+    closeBtn.type = 'button'
+    closeBtn.setAttribute('aria-label', '关闭')
+    closeBtn.appendChild(icon(ICON.close, 16))
+    closeBtn.onclick = function () { layer.remove() }
+    head.appendChild(closeBtn)
+    sheet.appendChild(head)
+
+    var list = el('div', 'perm-sheet-list')
+    ;[
+      { id: 'ask', name: '每次询问' },
+      { id: 'auto', name: '自动允许' },
+      { id: 'deny', name: '一律拒绝' },
+    ].forEach(function (opt) {
+      var item = el('button', current === opt.id ? 'perm-opt active' : 'perm-opt')
+      item.type = 'button'
+      var bodyWrap = el('div', 'perm-opt-body')
+      bodyWrap.appendChild(el('div', 'perm-opt-name ' + opt.id, opt.name))
+      bodyWrap.appendChild(el('div', 'perm-opt-desc', permDescription(opt.id)))
+      item.appendChild(bodyWrap)
+      if (current === opt.id) item.appendChild(el('span', 'perm-opt-check', '✓'))
+      item.onclick = function () {
+        layer.remove()
+        if (current === opt.id) return
+        setPreference('workspace-permission', targetCwd, {
+          value: opt.id,
+          workspace: label || '',
+        }).then(function (ok) {
+          toast(ok
+            ? (label || targetCwd) + '：' + permLabel(opt.id)
+            : '权限保存失败，请稍后重试')
+          if (ok) {
+            var host = document.getElementById('drawer-body')
+            if (host !== null) renderDrawerBody(host)
+          }
+        })
+      }
+      list.appendChild(item)
+    })
+    sheet.appendChild(list)
+    layer.appendChild(sheet)
+    overlayHost.appendChild(layer)
+  }
+
   function openWorkspaceSheet() {
     if (wsSheetOpen) return
     drawerOpen = false
@@ -1913,10 +2099,13 @@
       gh.appendChild(el('span', 'group-count', String(runningRows.length)))
       rg.appendChild(gh)
       runningRows.forEach(function (row) {
-        rg.appendChild(sessionRow({
-          sessionId: row.sessionId, title: row.title, workspace: row.workspace,
-          steps: row.steps, updatedAt: '', running: true,
-        }))
+        /*
+         * The running banner carries only id/title/workspace/steps. Merge the
+         * matching list row so the menu and the timings behave like any other
+         * row instead of showing an empty age.
+         */
+        var known = (sessions || []).filter(function (r) { return r.sessionId === row.sessionId })[0]
+        rg.appendChild(sessionRow(Object.assign({}, known || {}, row, { running: true })))
       })
       body.appendChild(rg)
     }
@@ -1954,6 +2143,25 @@
       gh.onclick = function () { toggleGroup(key, g.running) }
       headerRow.appendChild(gh)
       if (groupCwd !== '') {
+        /*
+         * The permission policy decides whether a command pauses for approval,
+         * runs, or is refused. It is per workspace, so the control belongs on
+         * the workspace header rather than inside any one conversation.
+         */
+        var groupPerm = g.permission
+          || (workspaces.filter(function (ws) { return ws.name === key })[0] || {}).permission
+          || 'ask'
+        var permBtn = el('button', groupPerm === 'ask' ? 'group-perm' : 'group-perm set ' + groupPerm)
+        permBtn.type = 'button'
+        permBtn.title = '工作区权限：' + permLabel(groupPerm)
+        permBtn.setAttribute('aria-label', '工作区权限：' + permLabel(groupPerm))
+        permBtn.appendChild(icon(ICON.shield, 14))
+        permBtn.onclick = function (event) {
+          if (event) event.stopPropagation()
+          openPermissionSheet(groupCwd, key || workspaceNameOf(groupCwd), groupPerm)
+        }
+        headerRow.appendChild(permBtn)
+
         var gNew = el('button', 'group-new')
         gNew.type = 'button'
         gNew.setAttribute('aria-label', '在 ' + (key || workspaceNameOf(groupCwd)) + ' 新建会话')
@@ -2020,9 +2228,16 @@
     }
     btn.appendChild(top)
     var meta = el('div', 'row-meta')
-    meta.appendChild(el('span', null, row.steps ? row.steps + ' 步' : ''))
-    meta.appendChild(el('span', null, relTime(row.updatedAt)))
+    var left = []
+    if (row.steps) left.push(row.steps + ' 步')
+    if (row.usage && row.usage.size > 0) left.push(fmtTokens(row.usage.used) + ' tok')
+    meta.appendChild(el('span', null, left.join(' · ')))
+    var stamp = elapsedLabel(row)
+    meta.appendChild(el('span', null, stamp))
     btn.appendChild(meta)
+    // The two timestamps and the exact token pair do not fit a phone row, so
+    // they ride in the title attribute the long-press / accessibility layer reads.
+    btn.title = rowTitle(row)
     btn.onclick = function () { choose(row.sessionId) }
     wrap.appendChild(btn)
 
@@ -2039,6 +2254,34 @@
       var scrim = el('div', 'menu-scrim')
       scrim.onclick = function () { closeRowMenu(actions) }
       var menu = el('div', 'menu')
+
+      var copyAll = el('button', 'menu-item', '复制会话内容')
+      copyAll.type = 'button'
+      copyAll.onclick = function (e) {
+        if (e) e.stopPropagation()
+        closeRowMenu(actions)
+        copyTranscript(row.sessionId)
+      }
+      menu.appendChild(copyAll)
+
+      var copyId = el('button', 'menu-item', '复制会话 ID')
+      copyId.type = 'button'
+      copyId.onclick = function (e) {
+        if (e) e.stopPropagation()
+        closeRowMenu(actions)
+        copySessionId(row.sessionId)
+      }
+      menu.appendChild(copyId)
+
+      var info = el('button', 'menu-item', '会话信息与用量')
+      info.type = 'button'
+      info.onclick = function (e) {
+        if (e) e.stopPropagation()
+        closeRowMenu(actions)
+        openSessionInfo(row)
+      }
+      menu.appendChild(info)
+
       var item = el('button', 'menu-item', row.hidden ? '恢复显示' : '隐藏')
       item.type = 'button'
       item.onclick = function (e) {
@@ -2056,6 +2299,35 @@
     return wrap
   }
 
+  /** `YYYY-MM-DD HH:mm` in the phone's own zone, for the row tooltip. */
+  function fmtDateTime(iso) {
+    var stamp = Date.parse(iso)
+    if (!isFinite(stamp)) return ''
+    var d = new Date(stamp)
+    var pad = function (n) { return String(n).length < 2 ? '0' + n : String(n) }
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
+      + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes())
+  }
+
+  /** Everything the row cannot show inline, one fact per line. */
+  function rowTitle(row) {
+    var lines = []
+    if (row.updatedAt) lines.push('更新时间：' + fmtDateTime(row.updatedAt))
+    if (row.createdAt) lines.push('创建时间：' + fmtDateTime(row.createdAt))
+    if (row.usage && row.usage.size > 0) {
+      var pct = Math.min(100, Math.round(row.usage.used / row.usage.size * 1000) / 10)
+      lines.push('上下文用量：' + fmtTokens(row.usage.used) + ' / ' + fmtTokens(row.usage.size)
+        + ' tok（' + pct + '%）')
+    }
+    if (row.workspace) lines.push('工作区：' + row.workspace)
+    return lines.join('\n')
+  }
+
+  /** The meta column prefers the relative age, exactly as the desktop row does. */
+  function elapsedLabel(row) {
+    return relTime(row.updatedAt)
+  }
+
   /** Dismiss a row's menu without touching the rest of the list. */
   function closeRowMenu(actions) {
     var more = actions.querySelector('.row-more')
@@ -2068,14 +2340,197 @@
 
   /* ------------------------------------------------------- preferences */
 
-  function setPreference(action, target) {
+  function setPreference(action, target, extra) {
+    var payload = { action: action, target: target || '' }
+    if (extra && typeof extra === 'object') {
+      for (var key in extra) {
+        if (Object.prototype.hasOwnProperty.call(extra, key)) payload[key] = extra[key]
+      }
+    }
     return fetch(API + '/preferences', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action: action, target: target || '' }),
+      body: JSON.stringify(payload),
     }).then(function (res) {
       if (res.ok) refreshSessions()
-    }).catch(function () {})
+      return res.ok
+    }).catch(function () { return false })
+  }
+
+  /* --------------------------------------------------- clipboard & toast */
+
+  /** One transient line so a copy or a permission change has visible proof. */
+  var toastTimer = null
+  function toast(message) {
+    var text = String(message || '')
+    if (text === '') return
+    var existing = document.getElementById('dsh2agy-toast')
+    if (existing !== null) existing.remove()
+    if (toastTimer !== null) { clearTimeout(toastTimer); toastTimer = null }
+    var node = el('div', 'toast', text)
+    node.id = 'dsh2agy-toast'
+    node.setAttribute('role', 'status')
+    document.body.appendChild(node)
+    toastTimer = setTimeout(function () {
+      toastTimer = null
+      node.remove()
+    }, 2200)
+  }
+
+  /**
+   * Copy through the async clipboard, falling back to execCommand.
+   *
+   * The WebView drops `navigator.clipboard` on insecure origins and after a
+   * permission reset, so the fallback is the difference between "copy works"
+   * and "the button does nothing".
+   */
+  function copyToClipboard(text) {
+    var value = String(text === null || text === undefined ? '' : text)
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      return navigator.clipboard.writeText(value).then(function () { return true }, function () {
+        return legacyCopy(value)
+      })
+    }
+    return Promise.resolve(legacyCopy(value))
+  }
+
+  function legacyCopy(value) {
+    try {
+      var area = el('textarea')
+      area.value = value
+      area.setAttribute('readonly', '')
+      area.style.position = 'fixed'
+      area.style.top = '-9999px'
+      area.style.opacity = '0'
+      document.body.appendChild(area)
+      area.select()
+      area.setSelectionRange(0, area.value.length)
+      var ok = document.execCommand('copy')
+      area.remove()
+      return ok
+    } catch (e) {
+      return false
+    }
+  }
+
+  /**
+   * Copy a whole conversation as Markdown, produced by the host.
+   *
+   * `maxBytes` is not decoration: the phone's request bridge fails above 2 MiB,
+   * so a long conversation must be trimmed by the host (which keeps the newest
+   * part and says so) instead of arriving as a failed response.
+   */
+  var TRANSCRIPT_MAX_BYTES = 1500000
+
+  function copyTranscript(targetId) {
+    if (!targetId) return Promise.resolve(false)
+    toast('正在整理会话内容…')
+    return fetch(API + '/export?maxBytes=' + TRANSCRIPT_MAX_BYTES
+      + '&sessionId=' + encodeURIComponent(targetId))
+      .then(readJson)
+      .then(function (body) {
+        if (!body || typeof body.markdown !== 'string') {
+          toast('会话内容导出失败')
+          return false
+        }
+        return copyToClipboard(body.markdown).then(function (ok) {
+          toast(ok
+            ? (body.truncated === true ? '已复制会话内容（含最新部分）' : '已复制会话内容')
+            : '复制失败，请检查剪贴板权限')
+          return ok
+        })
+      })
+      .catch(function (error) {
+        toast('会话内容导出失败：' + (error && error.message ? error.message : error))
+        return false
+      })
+  }
+
+  function copySessionId(targetId) {
+    if (!targetId) return
+    copyToClipboard(targetId).then(function (ok) {
+      toast(ok ? '已复制会话 ID' : '复制失败，请检查剪贴板权限')
+    })
+  }
+
+  /**
+   * Every fact the host knows about one conversation, in one sheet.
+   *
+   * A phone row has room for a title and one meta line; the question "how many
+   * tokens did this one use, and when did it start" still deserves an exact
+   * answer, so it gets a real surface instead of a tooltip.
+   */
+  function openSessionInfo(row) {
+    var existing = document.getElementById('dsh2agy-info-sheet')
+    if (existing !== null) existing.remove()
+
+    var layer = el('div', 'perm-layer')
+    layer.id = 'dsh2agy-info-sheet'
+    var openedAt = Date.now()
+    var backdrop = el('div', 'backdrop')
+    backdrop.onclick = function () {
+      if (Date.now() - openedAt < 260) return
+      layer.remove()
+    }
+    layer.appendChild(backdrop)
+
+    var sheet = el('section', 'info-sheet')
+    var head = el('div', 'info-head')
+    var titles = el('div', 'info-titles')
+    titles.appendChild(el('div', 'info-title', row.title || '未命名会话'))
+    titles.appendChild(el('div', 'info-sub', row.workspace || '未归类'))
+    head.appendChild(titles)
+    var closeBtn = el('button', 'icon-btn')
+    closeBtn.type = 'button'
+    closeBtn.setAttribute('aria-label', '关闭')
+    closeBtn.appendChild(icon(ICON.close, 16))
+    closeBtn.onclick = function () { layer.remove() }
+    head.appendChild(closeBtn)
+    sheet.appendChild(head)
+
+    var list = el('div', 'info-list')
+    function line(key, value, mono) {
+      if (value === '' || value === null || value === undefined) return
+      var item = el('div', 'info-row')
+      item.appendChild(el('span', 'info-key', key))
+      item.appendChild(el('span', mono ? 'info-val mono' : 'info-val', value))
+      list.appendChild(item)
+    }
+    line('创建时间', row.createdAt ? fmtDateTime(row.createdAt) : '未记录')
+    line('更新时间', row.updatedAt ? fmtDateTime(row.updatedAt) : '未记录')
+    line('步数', row.steps ? String(row.steps) : '0')
+    if (row.usage && row.usage.size > 0) {
+      var pct = Math.min(100, Math.round(row.usage.used / row.usage.size * 1000) / 10)
+      var bar = el('div', 'info-bar')
+      var fill = el('div', pct >= 90 ? 'info-bar-fill warn' : 'info-bar-fill')
+      fill.style.width = pct + '%'
+      bar.appendChild(fill)
+      list.appendChild(bar)
+      line('上下文用量', fmtTokens(row.usage.used) + ' / ' + fmtTokens(row.usage.size)
+        + ' tok（' + pct + '%）')
+      line('剩余', fmtTokens(Math.max(row.usage.size - row.usage.used, 0)) + ' tok')
+    } else {
+      line('上下文用量', '尚未观测到，打开一次会话后记录')
+    }
+    if (row.createdAt) line('会话 ID', row.sessionId, true)
+    sheet.appendChild(list)
+
+    var actions = el('div', 'info-actions')
+    var copyAll = el('button', 'info-btn primary', '复制会话内容')
+    copyAll.type = 'button'
+    copyAll.onclick = function () {
+      layer.remove()
+      copyTranscript(row.sessionId)
+    }
+    var copyId = el('button', 'info-btn', '复制 ID')
+    copyId.type = 'button'
+    copyId.onclick = function () { copySessionId(row.sessionId) }
+    actions.appendChild(copyId)
+    actions.appendChild(copyAll)
+    sheet.appendChild(actions)
+
+    layer.appendChild(sheet)
+    overlayHost.appendChild(layer)
   }
 
   function hideSession(target) {
