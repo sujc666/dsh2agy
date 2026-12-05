@@ -295,6 +295,12 @@ class AgyConnection {
     this.pendingTurns = 0
     /** Session id currently executing a prompt turn inside this connection. */
     this.busySessionId = null
+    /** Remembered normalized cwd per session id so fresh sessions never fall back to desktop. */
+    this.sessionCwds = new Map()
+    /** In-flight turn rows per session id so opening a running session never calls session/load. */
+    this.liveTurns = new Map()
+    /** Sessions created via session/new in this process before their first full cache entry. */
+    this.freshSessions = new Set()
   }
 
   /** Start the process and complete the ACP handshake. Idempotent once ready. */
@@ -383,6 +389,7 @@ class AgyConnection {
           ? row.title.trim()
           : (typeof meta.title === 'string' && meta.title.trim() !== '' ? meta.title.trim() : row.sessionId)
         const cwd = normalizeCwd(meta.cwd) || normalizeCwd(row.cwd)
+        if (cwd !== '') this.sessionCwds.set(row.sessionId, cwd)
         const workspace = meta.workspace || workspaceFromPath(cwd || row.cwd)
         const observed = meta.running === true || row.sessionId === this.busySessionId
         return {
@@ -404,10 +411,52 @@ class AgyConnection {
 
   /** Look up the normalized workspace directory of an existing session. */
   resolveKnownCwd(sessionId) {
+    if (sessionId && sessionId === this.sessionId && this.lastCwd !== '') {
+      return this.lastCwd
+    }
+    const remembered = sessionId ? this.sessionCwds.get(sessionId) : ''
+    if (remembered) return remembered
     const cached = sessionCache.rows?.find((row) => row.sessionId === sessionId)
     const cachedCwd = normalizeCwd(cached?.cwd)
-    if (cachedCwd !== '') return cachedCwd
+    if (cachedCwd !== '') {
+      if (sessionId) this.sessionCwds.set(sessionId, cachedCwd)
+      return cachedCwd
+    }
+    const extraCwd = sessionId ? normalizeCwd(readSummaryExtras(this.config).get(sessionId)?.cwd) : ''
+    if (extraCwd !== '') {
+      this.sessionCwds.set(sessionId, extraCwd)
+      return extraCwd
+    }
     return normalizeCwd(this.config.cwd) || process.cwd()
+  }
+
+  /** Append or merge one live turn row for a running session. */
+  #appendLiveRow(sessionId, row) {
+    if (!sessionId || !row) return
+    let rows = this.liveTurns.get(sessionId)
+    if (rows === undefined) {
+      rows = []
+      this.liveTurns.set(sessionId, rows)
+    }
+    if (row.role === 'tool') {
+      const idx = rows.findIndex((entry) => entry.role === 'tool' && entry.id === row.id)
+      if (idx >= 0) rows[idx] = row
+      else rows.push(row)
+      return
+    }
+    const prev = rows[rows.length - 1]
+    if (prev !== undefined && prev.role === row.role
+      && (row.role === 'agent' || row.role === 'thought')) {
+      prev.text += row.text
+      return
+    }
+    rows.push({ ...row })
+  }
+
+  /** Return a shallow copy of the in-flight turn rows for `sessionId`. */
+  getLiveRows(sessionId) {
+    const rows = this.liveTurns.get(sessionId)
+    return Array.isArray(rows) ? rows.map((row) => ({ ...row })) : []
   }
 
   /**
@@ -459,6 +508,8 @@ class AgyConnection {
     }
     this.sessionId = adopted
     this.lastCwd = cwd
+    this.sessionCwds.set(adopted, cwd)
+    if (!target) this.freshSessions.add(adopted)
     markSessionsStale()
     this.emit({
       type: 'session',
@@ -480,6 +531,11 @@ class AgyConnection {
    */
   loadHistory(sessionId) {
     const run = async () => {
+      if (this.busySessionId !== null) {
+        const error = new Error('当前有会话正在运行中，为避免中断任务，暂不调用 session/load。')
+        error.statusCode = 409
+        throw error
+      }
       await this.start()
       const cwd = this.resolveKnownCwd(sessionId)
       const captured = []
@@ -498,6 +554,8 @@ class AgyConnection {
         }
         this.sessionId = adopted
         this.lastCwd = cwd
+        this.sessionCwds.set(adopted, cwd)
+        this.freshSessions.delete(adopted)
       } finally {
         this.replaying = false
         this.replay = null
@@ -574,6 +632,9 @@ class AgyConnection {
       const text = contentText(update.content)
       if (text) {
         this.lastAssistantText += text
+        if (this.busySessionId !== null) {
+          this.#appendLiveRow(this.busySessionId, { role: 'agent', text })
+        }
         this.emit({ type: 'chunk', text })
       }
       return
@@ -582,17 +643,25 @@ class AgyConnection {
     // protocol; forwarding it costs nothing and shows up if upstream adds it.
     if (kind === 'agent_thought_chunk') {
       const text = contentText(update.content)
-      if (text) this.emit({ type: 'thought', text })
+      if (text) {
+        if (this.busySessionId !== null) {
+          this.#appendLiveRow(this.busySessionId, { role: 'thought', text })
+        }
+        this.emit({ type: 'thought', text })
+      }
       return
     }
     if (kind === 'tool_call' || kind === 'tool_call_update') {
-      this.emit({
-        type: 'tool',
+      const toolRow = {
         id: update.toolCallId ?? randomUUID(),
         title: update.title ?? update.name ?? 'tool',
         detail: update.rawInput ?? update.args ?? null,
         status: update.status ?? (kind === 'tool_call' ? 'pending' : 'completed'),
-      })
+      }
+      if (this.busySessionId !== null) {
+        this.#appendLiveRow(this.busySessionId, { role: 'tool', ...toolRow })
+      }
+      this.emit({ type: 'tool', ...toolRow })
       return
     }
     if (kind === 'usage_update') {
@@ -728,6 +797,7 @@ class AgyConnection {
     // keeps the tool path and the panel path from sharing a stale transcript.
     this.lastAssistantText = ''
     this.busySessionId = sessionId
+    this.#appendLiveRow(sessionId, { role: 'user', text })
     this.emit({ type: 'turn-start', sessionId })
     try {
       const result = await this.#request('session/prompt', {
@@ -745,6 +815,17 @@ class AgyConnection {
       this.emit({ type: 'turn-end', stopReason: 'error', error: String(error?.message ?? error) })
       throw error
     } finally {
+      const liveRows = this.getLiveRows(sessionId)
+      if (liveRows.length > 0) {
+        const cached = historyCache.get(sessionId)
+        if (cached !== undefined && Array.isArray(cached.rows) && cached.rows.length > 0) {
+          historyCache.set(sessionId, { rows: [...cached.rows, ...liveRows], at: Date.now() })
+        } else if (this.freshSessions.has(sessionId)) {
+          historyCache.set(sessionId, { rows: liveRows, at: Date.now() })
+          this.freshSessions.delete(sessionId)
+        }
+      }
+      this.liveTurns.delete(sessionId)
       this.busySessionId = null
     }
   }
@@ -1562,11 +1643,17 @@ export function apply(ctx, config = {}) {
       try {
         const agent = ensure()
         const requestedCwd = typeof body.cwd === 'string' ? body.cwd : undefined
+        const targetId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
+        if (agent.busySessionId !== null) {
+          if (body.newSession === true || (targetId !== '' && targetId !== agent.busySessionId)) {
+            sendJson(res, 409, { error: '当前有会话正在运行中，请等待完成或先点击停止后再切换或新建会话。' })
+            return
+          }
+        }
         if (body.newSession === true) {
           await agent.useSession(undefined, requestedCwd)
-        } else if (typeof body.sessionId === 'string' && body.sessionId.trim() !== ''
-          && agent.sessionId !== body.sessionId.trim()) {
-          await agent.useSession(body.sessionId.trim(), requestedCwd)
+        } else if (targetId !== '' && agent.sessionId !== targetId) {
+          await agent.useSession(targetId, requestedCwd)
         }
         void agent.prompt(text).catch(() => {
           // The turn already reported its failure over the event stream.
@@ -1578,7 +1665,8 @@ export function apply(ctx, config = {}) {
           workspace: workspaceFromPath(agent.lastCwd),
         })
       } catch (error) {
-        sendJson(res, error?.statusCode === 400 ? 400 : 502, { error: String(error?.message ?? error) })
+        const status = error?.statusCode === 400 ? 400 : (error?.statusCode === 409 ? 409 : 502)
+        sendJson(res, status, { error: String(error?.message ?? error) })
       }
     },
   }), 'dsh2agy: POST send')
@@ -1968,6 +2056,18 @@ export function apply(ctx, config = {}) {
          * the event stream; the reply only says the request was accepted.
          */
         if (target !== undefined) {
+          if (agent.busySessionId !== null) {
+            if (target === agent.busySessionId || body.skipResume === true) {
+              sendJson(res, 202, {
+                accepted: true,
+                sessionId: target,
+                busy: target === agent.busySessionId,
+              })
+              return
+            }
+            sendJson(res, 409, { error: '当前有会话正在运行中，请等待完成或先点击停止后再切换会话。' })
+            return
+          }
           /*
            * When the caller is immediately going to call `/history`, `session/load`
            * already adopts the conversation on `agy` and replays its transcript in
@@ -1985,6 +2085,10 @@ export function apply(ctx, config = {}) {
           sendJson(res, 202, { accepted: true, sessionId: target })
           return
         }
+        if (agent.busySessionId !== null) {
+          sendJson(res, 409, { error: '当前有会话正在运行中，请等待完成或先点击停止后再新建会话。' })
+          return
+        }
         const sessionId = await agent.useSession(undefined, requestedCwd)
         sendJson(res, 200, {
           sessionId,
@@ -1992,7 +2096,8 @@ export function apply(ctx, config = {}) {
           workspace: workspaceFromPath(agent.lastCwd),
         })
       } catch (error) {
-        sendJson(res, error?.statusCode === 400 ? 400 : 502, { error: String(error?.message ?? error) })
+        const status = error?.statusCode === 400 ? 400 : (error?.statusCode === 409 ? 409 : 502)
+        sendJson(res, status, { error: String(error?.message ?? error) })
       }
     },
   }), 'dsh2agy: POST session')
@@ -2012,12 +2117,43 @@ export function apply(ctx, config = {}) {
       try {
         const agent = ensure()
         /*
+         * `session/load` aborts an in-flight `session/prompt` inside `agy` with
+         * `stopReason: "cancelled"`. Never invoke it while a turn is running:
+         * - For the running session itself, serve cached pre-turn rows plus the
+         *   live in-memory turn rows so re-attaching from phone/desktop works
+         *   without cancelling the job.
+         * - For any other session while busy, serve from cache if present and
+         *   refuse uncached loads cleanly with 409 instead of killing the turn.
+         */
+        const cached = historyCache.get(sessionId)
+        if (agent.busySessionId !== null) {
+          if (agent.busySessionId === sessionId) {
+            const base = Array.isArray(cached?.rows) ? cached.rows : []
+            const live = agent.getLiveRows(sessionId)
+            const combined = [...base, ...live]
+            sendJson(res, 200, {
+              ...shapeHistory(sessionId, combined, windowOf(req)),
+              busy: true,
+              live: true,
+            })
+            return
+          }
+          if (cached !== undefined && Array.isArray(cached.rows) && cached.rows.length > 0) {
+            sendHistory(res, sessionId, cached.rows, windowOf(req))
+            return
+          }
+          sendJson(res, 409, {
+            error: '另一段会话正在运行中，为避免中断任务，请等待完成或先点击停止后再载入该会话历史。',
+            busySessionId: agent.busySessionId,
+          })
+          return
+        }
+        /*
          * `session/load` scans the whole conversation on the agent side and took
          * ~90 s on a 889-message history. A caller cannot wait that long — the
          * phone's bridge gives up at 20 s — so a replay is served from a cache
          * when one exists, and the fetch that fills it runs out of band.
          */
-        const cached = historyCache.get(sessionId)
         if (cached !== undefined && Array.isArray(cached.rows) && cached.rows.length > 0) {
           // Serve what we have immediately; only refresh behind it when stale so
           // scrolling back through older pages does not trigger redundant loads.

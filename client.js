@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
     const HISTORY_WINDOW = 30
     const NS = 'dsh2agy'
     /* Build marker: lets the host confirm which module generation is loaded. */
-    const CLIENT_BUILD = '2026-12-05T16:40'
+    const CLIENT_BUILD = '2026-12-05T17:45'
 
     /* ------------------------------------------------------------- copy */
 
@@ -98,6 +98,7 @@ window.__ModuleLoader__.load({
       errorFatalHint: '检查 agyPath、登录状态与 proxyUrl',
       turnFailed: '失败：{error}',
       turnEndedEarly: '提前结束：{reason}',
+      turnCancelled: '本轮已停止',
       copy: '复制',
       copied: '已复制',
       copyCode: '复制',
@@ -208,6 +209,7 @@ window.__ModuleLoader__.load({
       errorFatalHint: 'Check agyPath, login state, and proxyUrl',
       turnFailed: 'Failed: {error}',
       turnEndedEarly: 'Ended early: {reason}',
+      turnCancelled: 'Turn stopped',
       copy: 'Copy',
       copied: 'Copied',
       copyCode: 'Copy',
@@ -1757,9 +1759,13 @@ window.__ModuleLoader__.load({
             pendingFromHostRef.current = true
             return
           }
+          if (body.busy === true) {
+            busyRef.current = true
+            setPhase('working')
+          }
           const rows = Array.isArray(body.messages) ? body.messages : []
           if (rows.length === 0) {
-            push({ role: 'note', text: t('historyEmpty') })
+            if (body.busy !== true) push({ role: 'note', text: t('historyEmpty') })
             return
           }
           // Remember where this window starts so scrolling up can ask for more.
@@ -1864,6 +1870,9 @@ window.__ModuleLoader__.load({
         setWsMenuOpen(false)
         setCustomWsOpen(false)
         setQuery('')
+        if (nextId !== undefined && nextId !== null && nextId === sessionIdRef.current) {
+          return
+        }
         setItems([])
         setUsage(null)
         setTitle('')
@@ -2171,7 +2180,9 @@ window.__ModuleLoader__.load({
               const next = previous.map((item) => (
                 item.role === 'agent' && item.streaming === true ? { ...item, streaming: false } : item
               ))
-              if (event.stopReason !== 'end_turn' && event.stopReason !== 'cancelled') {
+              if (event.stopReason === 'cancelled') {
+                next.push({ role: 'note', text: t('turnCancelled') })
+              } else if (event.stopReason !== 'end_turn') {
                 next.push({
                   role: 'error',
                   text: event.error !== undefined

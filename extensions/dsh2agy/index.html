@@ -2258,11 +2258,19 @@
           pendingFromHost = true
           return
         }
+        if (body.busy === true) {
+          phase = 'working'
+          busy = true
+          schedulePoll(BUSY_INTERVAL)
+        }
         var rows = Array.isArray(body.messages) ? body.messages : []
         if (rows.length === 0) {
-          // Not an error: the conversation exists but holds nothing to replay.
-          // Mark it settled so the skeleton does not sit there forever.
-          items = [{ role: 'note', text: '这个会话没有可显示的历史。' }]
+          if (body.busy !== true) {
+            // Not an error: the conversation exists but holds nothing to replay.
+            // Mark it settled so the skeleton does not sit there forever.
+            items = [{ role: 'note', text: '这个会话没有可显示的历史。' }]
+          }
+          renderStatus()
           render()
           return
         }
@@ -2280,13 +2288,18 @@
             merged.push(Object.assign({}, row))
           }
         })
-        items = [{ role: 'note', text: '已载入 ' + merged.length + ' 条历史消息' }].concat(merged).concat(items)
+        items = (body.busy === true
+          ? merged
+          : [{ role: 'note', text: '已载入 ' + merged.length + ' 条历史消息' }].concat(merged)
+        ).concat(items)
+        renderStatus()
         render()
       })
-      .catch(function () {
+      .catch(function (err) {
         if (seq !== historySeq || target !== sessionId) return
         // A failed replay must not leave skeleton rows spinning; say so instead.
-        items = [{ role: 'note', text: '历史载入失败，可以直接发新指令。' }]
+        var msg = err && err.message ? err.message : ''
+        items = [{ role: 'note', text: msg || '历史载入失败，可以直接发新指令。' }]
         render()
       })
       .then(function () {
@@ -2352,6 +2365,9 @@
   function choose(target, targetCwd) {
     closeDrawer()
     query = ''
+    if (target && target === sessionId) {
+      return
+    }
     items = []
     lastKnownTitle = ''
     historySeq += 1
@@ -2494,6 +2510,10 @@
         }
         if (cleared) render()
       }
+      if (sameSession && body.busy === true && !busy) {
+        phase = 'working'
+        busy = true
+      }
       if (sameSession && body.usage) renderMeter(body.usage)
       if (sameSession && body.title && !lastKnownTitle) {
         lastKnownTitle = body.title
@@ -2621,7 +2641,9 @@
           })
         }
         items.forEach(function (it) { if (it.role === 'agent') it.streaming = false })
-        if (event.stopReason !== 'end_turn' && event.stopReason !== 'cancelled') {
+        if (event.stopReason === 'cancelled') {
+          items.push({ role: 'note', text: '本轮已停止' })
+        } else if (event.stopReason !== 'end_turn') {
           items.push({ role: 'error', text: event.error ? ('这一轮失败：' + event.error)
             : ('这一轮提前结束：' + event.stopReason) })
         }
