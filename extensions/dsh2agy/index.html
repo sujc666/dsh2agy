@@ -24,6 +24,8 @@
     --hair: color-mix(in srgb, var(--text) 9%, transparent);
     --edge: color-mix(in srgb, var(--text) 14%, transparent);
     --raise: color-mix(in srgb, var(--text) 6%, var(--surface));
+    /* identifiers (session ids, workspace paths) must not render proportional */
+    --mono: var(--dsh-theme-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
     --safe-top: var(--dsh-safe-top, 0px);
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -62,10 +64,11 @@
   .head-title.empty { color: var(--muted); font-weight: 500; }
   .icon-btn[hidden], .meter[hidden] { display: none; }
   .meter { flex: none; display: flex; align-items: center; gap: 5px;
-           height: 28px; padding: 0 9px 0 7px; border-radius: 9999px;
+           height: 32px; padding: 0 10px 0 8px; border-radius: 9999px;
            background: var(--surface); border: 0;
-           font-size: 12px; font-weight: 500; color: var(--muted);
+           font: inherit; font-size: 12px; font-weight: 500; color: var(--muted);
            font-variant-numeric: tabular-nums; }
+  .meter:active { background: var(--raise); }
   .meter.idle { opacity: .5; }
   .meter svg { flex: none; display: block; }
 
@@ -131,8 +134,8 @@
   .group-btn { width: 100%; border: 0; background: none; font: inherit;
                cursor: pointer; text-align: left; color: var(--muted); }
   .group-btn:active { color: var(--text-2); }
-  .group-row { display: flex; align-items: center; gap: 4px;
-               margin-top: 14px; padding: 0 10px 0 18px; }
+  .group-row { display: flex; align-items: center; gap: 8px;
+               margin-top: 14px; padding: 0 6px 0 18px; }
   .group-row .group-btn { flex: 1; min-width: 0; width: auto; margin-top: 0; padding: 0; }
   .group-new { width: 34px; height: 34px; flex: none; display: inline-flex;
                align-items: center; justify-content: center; border: 0;
@@ -188,12 +191,21 @@
   .row-more:active { background: var(--raise); color: var(--text); opacity: 1; }
   .row-more[aria-expanded="true"] { opacity: 1; color: var(--text); }
   .menu-scrim { position: fixed; inset: 0; z-index: 60; }
-  .menu { position: absolute; top: 44px; right: 0; z-index: 61; min-width: 150px;
+  /*
+   * Positioned in viewport coordinates by the opener, not by `top:44px`.
+   *
+   * The drawer body scrolls, so an absolutely positioned menu is clipped by
+   * `overflow-y:auto`; with three items it no longer fit and the last rows lost
+   * their actions entirely. The opener measures the button and the menu, then
+   * sets `top`/`bottom`, flipping upward when there is no room below.
+   */
+  .menu { position: fixed; z-index: 61; min-width: 168px;
           padding: 6px; border-radius: 12px; background: var(--bg);
           transform-origin: top right;
           box-shadow: 0 10px 32px color-mix(in srgb, var(--text) 26%, transparent),
                       0 0 0 1px color-mix(in srgb, var(--text) 8%);
           animation: menu-in 150ms cubic-bezier(.16,1,.3,1); }
+  .menu.flip { transform-origin: bottom right; }
   @keyframes menu-in { from { opacity: 0; transform: scale(.94) translateY(-4px); }
                        to { opacity: 1; transform: scale(1) translateY(0); } }
   .menu-item { display: block; width: 100%; text-align: left; padding: 11px 12px;
@@ -207,13 +219,13 @@
   .menu-item[disabled] { opacity: .45; }
 
   /* workspace permission: a quiet shield beside the group's new-conversation button */
-  .group-perm { width: 34px; height: 34px; flex: none; display: inline-flex;
+  .group-perm { width: 44px; height: 44px; flex: none; display: inline-flex;
                 align-items: center; justify-content: center; border: 0;
                 border-radius: 9999px; background: none; color: var(--muted);
                 position: relative; }
   .group-perm:active { background: var(--raise); color: var(--text); }
   .group-perm.set { color: var(--text-2); }
-  .group-perm.set::after { content: ''; position: absolute; top: 7px; right: 7px;
+  .group-perm.set::after { content: ''; position: absolute; top: 12px; right: 12px;
                            width: 5px; height: 5px; border-radius: 50%;
                            background: var(--primary); }
   .group-perm.set.auto { color: var(--primary); }
@@ -257,7 +269,7 @@
   /* session facts: the exact numbers a row cannot fit */
   .info-sheet { position: absolute; left: 8px; right: 8px;
                 bottom: max(8px, env(safe-area-inset-bottom)); z-index: 49;
-                display: flex; flex-direction: column;
+                max-height: 82vh; display: flex; flex-direction: column;
                 border-radius: 20px; background: var(--bg);
                 box-shadow: 0 12px 40px color-mix(in srgb, var(--text) 24%, transparent),
                             0 2px 10px color-mix(in srgb, var(--text) 10%, transparent);
@@ -270,7 +282,7 @@
                 overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .info-sub { margin-top: 2px; font-size: 11.5px; color: var(--muted);
               overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .info-list { padding: 6px 14px 12px; }
+  .info-list { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 14px 12px; }
   .info-row { display: flex; align-items: baseline; gap: 14px;
               padding: 9px 0; border-bottom: 1px solid var(--hair);
               font-size: 13.5px; }
@@ -281,11 +293,14 @@
   .info-val.mono { font-family: var(--mono); font-size: 12.5px; }
   .info-bar { height: 4px; margin: 2px 0 8px; border-radius: 9999px;
               background: var(--raise); overflow: hidden; }
+  /* scaleX, not width: a layout-affecting transition on every open is waste */
   .info-bar-fill { height: 100%; border-radius: 9999px; background: var(--primary);
-                   transition: width .3s ease-out; }
+                   transform-origin: left center;
+                   transform: scaleX(var(--p, 0));
+                   transition: transform .3s ease-out; }
   .info-bar-fill.warn { background: var(--danger); }
   .info-actions { flex: none; display: flex; gap: 8px; padding: 0 14px 14px; }
-  .info-btn { flex: 1; height: 42px; border: 0; border-radius: 12px;
+  .info-btn { flex: 1; height: 46px; border: 0; border-radius: 12px;
               background: var(--surface); color: var(--text);
               font: inherit; font-size: 14px; font-weight: 500; }
   .info-btn:active { background: var(--raise); }
@@ -299,6 +314,8 @@
            background: color-mix(in srgb, var(--text) 88%, transparent);
            color: var(--bg); font-size: 13px; font-weight: 500; line-height: 1.35;
            text-align: center; overflow-wrap: anywhere;
+           /* it reports, it never intercepts the next tap */
+           pointer-events: none;
            transform: translateX(-50%);
            animation: toast-in 160ms cubic-bezier(.16,1,.3,1); }
   @keyframes toast-in { from { opacity: 0; transform: translate(-50%, 6px); }
@@ -723,8 +740,8 @@
 
   @media (prefers-reduced-motion: reduce) {
     .dot::after, .tool-spin, .busy-spin, .loading-ring { animation: none; }
-    .drawer, .perm { animation: none; }
-    .caret, .card-btn, .send { transition: none; }
+    .drawer, .perm, .ws-sheet, .perm-sheet, .info-sheet, .toast, .menu { animation: none; }
+    .caret, .card-btn, .send, .info-bar-fill, .group-caret { transition: none; }
   }
 </style>
 </head>
@@ -740,7 +757,7 @@
       <span class="conn" id="conn"></span>
       <button class="head-title empty" id="head-title" type="button" aria-label="会话列表">Antigravity 代理</button>
     </div>
-    <div class="meter idle" id="meter" hidden>
+    <button class="meter idle" id="meter" type="button" aria-label="会话详情" hidden>
       <svg width="16" height="16" viewBox="0 0 18 18" aria-hidden="true">
         <circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" stroke-opacity="0.25" stroke-width="2"/>
         <circle id="meter-ring" cx="9" cy="9" r="7" fill="none" stroke="currentColor"
@@ -749,7 +766,7 @@
                 style="transition: stroke-dasharray .3s ease-out, stroke .3s"/>
       </svg>
       <span id="meter-text">0%</span>
-    </div>
+    </button>
     <button class="icon-btn" id="head-new" type="button" aria-label="新建会话" title="新建会话" hidden>
       <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
         <path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.7"
@@ -1092,16 +1109,22 @@
     var base = cls || 'act-link'
     var btn = el('button', base, '复制')
     btn.type = 'button'
+    /*
+     * Same path as the row-level copy: one helper, one fallback.
+     *
+     * A per-message copy that silently does nothing on an insecure origin reads
+     * as a bug in the feature that shipped beside it.
+     */
     btn.onclick = function () {
-      if (!navigator.clipboard) return
-      navigator.clipboard.writeText(text).then(function () {
+      copyToClipboard(text).then(function (ok) {
+        if (!ok) { toast('复制失败，请检查剪贴板权限'); return }
         btn.className = base + ' copied'
         btn.textContent = '已复制'
         setTimeout(function () {
           btn.className = base
           btn.textContent = '复制'
         }, 1500)
-      }).catch(function () {})
+      })
     }
     return btn
   }
@@ -1811,14 +1834,14 @@
 
   function permLabel(value) {
     if (value === 'auto') return '自动允许'
-    if (value === 'deny') return '一律拒绝'
-    return '每次询问'
+    if (value === 'deny') return '自动拒绝'
+    return '每次审批'
   }
 
   function permDescription(value) {
-    if (value === 'auto') return '命令直接执行，不再逐条打断你；风险由你自己承担。'
-    if (value === 'deny') return '命令一律拒绝，代理只能读文件、不能执行。'
-    return '每条命令先在对话里弹出审批卡片，由你决定允许还是拒绝。'
+    if (value === 'auto') return '该工作区的命令自动放行'
+    if (value === 'deny') return '该工作区的命令自动拒绝'
+    return '执行命令前弹窗确认（默认）'
   }
 
   /**
@@ -1847,6 +1870,8 @@
     layer.appendChild(backdrop)
 
     var sheet = el('section', 'perm-sheet')
+    sheet.setAttribute('role', 'dialog')
+    sheet.setAttribute('aria-label', '工作区权限')
     var head = el('div', 'perm-sheet-head')
     var titles = el('div', 'perm-sheet-titles')
     titles.appendChild(el('div', 'perm-sheet-title', '工作区权限'))
@@ -1861,13 +1886,16 @@
     sheet.appendChild(head)
 
     var list = el('div', 'perm-sheet-list')
+    list.setAttribute('role', 'menu')
     ;[
-      { id: 'ask', name: '每次询问' },
-      { id: 'auto', name: '自动允许' },
-      { id: 'deny', name: '一律拒绝' },
+      { id: 'ask', name: permLabel('ask') },
+      { id: 'auto', name: permLabel('auto') },
+      { id: 'deny', name: permLabel('deny') },
     ].forEach(function (opt) {
       var item = el('button', current === opt.id ? 'perm-opt active' : 'perm-opt')
       item.type = 'button'
+      item.setAttribute('role', 'menuitemradio')
+      item.setAttribute('aria-checked', current === opt.id ? 'true' : 'false')
       var bodyWrap = el('div', 'perm-opt-body')
       bodyWrap.appendChild(el('div', 'perm-opt-name ' + opt.id, opt.name))
       bodyWrap.appendChild(el('div', 'perm-opt-desc', permDescription(opt.id)))
@@ -2142,12 +2170,17 @@
       gh.appendChild(el('span', 'group-count', String(g.sessions.length)))
       gh.onclick = function () { toggleGroup(key, g.running) }
       headerRow.appendChild(gh)
-      if (groupCwd !== '') {
-        /*
-         * The permission policy decides whether a command pauses for approval,
-         * runs, or is refused. It is per workspace, so the control belongs on
-         * the workspace header rather than inside any one conversation.
-         */
+      /*
+       * The permission policy decides whether a command pauses for approval,
+       * runs, or is refused. It is per workspace, so the control belongs on the
+       * workspace header rather than inside any one conversation.
+       *
+       * `groupCwd || key` mirrors the desktop: a group whose directory the host
+       * could not resolve (the unassigned bucket included) is still addressable
+       * by its workspace name, and the host normalizes either form.
+       */
+      var permTarget = groupCwd || key
+      if (permTarget !== '') {
         var groupPerm = g.permission
           || (workspaces.filter(function (ws) { return ws.name === key })[0] || {}).permission
           || 'ask'
@@ -2158,10 +2191,11 @@
         permBtn.appendChild(icon(ICON.shield, 14))
         permBtn.onclick = function (event) {
           if (event) event.stopPropagation()
-          openPermissionSheet(groupCwd, key || workspaceNameOf(groupCwd), groupPerm)
+          openPermissionSheet(permTarget, key || workspaceNameOf(groupCwd), groupPerm)
         }
         headerRow.appendChild(permBtn)
-
+      }
+      if (groupCwd !== '') {
         var gNew = el('button', 'group-new')
         gNew.type = 'button'
         gNew.setAttribute('aria-label', '在 ' + (key || workspaceNameOf(groupCwd)) + ' 新建会话')
@@ -2235,8 +2269,11 @@
     var stamp = elapsedLabel(row)
     meta.appendChild(el('span', null, stamp))
     btn.appendChild(meta)
-    // The two timestamps and the exact token pair do not fit a phone row, so
-    // they ride in the title attribute the long-press / accessibility layer reads.
+    /*
+     * A phone never renders the `title` tooltip, so it is not the route to the
+     * timings; the "会话详情" sheet is. The attribute stays for the
+     * accessibility layer and for pointer-capable WebViews.
+     */
     btn.title = rowTitle(row)
     btn.onclick = function () { choose(row.sessionId) }
     wrap.appendChild(btn)
@@ -2254,6 +2291,31 @@
       var scrim = el('div', 'menu-scrim')
       scrim.onclick = function () { closeRowMenu(actions) }
       var menu = el('div', 'menu')
+      /*
+       * Viewport coordinates, measured after the items are in the menu.
+       *
+       * The drawer body is a scroll container, so an absolutely positioned menu
+       * would be clipped exactly where old conversations live. Anchor to the
+       * trigger, flip upward when the menu would cross the bottom edge, and
+       * clamp into the viewport on small screens.
+       */
+      var place = function () {
+        var rect = more.getBoundingClientRect()
+        var width = menu.offsetWidth
+        var height = menu.offsetHeight
+        var margin = 8
+        var spaceBelow = window.innerHeight - rect.bottom - margin
+        var top = spaceBelow >= height || rect.top < height + margin
+          ? rect.bottom + 4
+          : rect.top - height - 4
+        if (top < margin) top = margin
+        if (top + height > window.innerHeight - margin) top = window.innerHeight - margin - height
+        var right = Math.max(margin, window.innerWidth - rect.right)
+        if (right + width > window.innerWidth - margin) right = margin
+        menu.style.top = Math.max(margin, top) + 'px'
+        menu.style.right = right + 'px'
+        menu.className = spaceBelow >= height ? 'menu' : 'menu flip'
+      }
 
       var copyAll = el('button', 'menu-item', '复制会话内容')
       copyAll.type = 'button'
@@ -2273,7 +2335,7 @@
       }
       menu.appendChild(copyId)
 
-      var info = el('button', 'menu-item', '会话信息与用量')
+      var info = el('button', 'menu-item', '会话详情')
       info.type = 'button'
       info.onclick = function (e) {
         if (e) e.stopPropagation()
@@ -2293,6 +2355,9 @@
       menu.appendChild(item)
       actions.appendChild(scrim)
       actions.appendChild(menu)
+      // Measure and place once the four items exist and the stylesheet applied.
+      place()
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(place)
     }
     actions.appendChild(more)
     wrap.appendChild(actions)
@@ -2352,8 +2417,13 @@
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
     }).then(function (res) {
-      if (res.ok) refreshSessions()
-      return res.ok
+      if (!res.ok) return false
+      /*
+       * Wait for the list refresh before reporting success: callers repaint the
+       * drawer from `groups`, and painting before the refresh lands would show
+       * the old value back to the reader.
+       */
+      return refreshSessions().then(function () { return true })
     }).catch(function () { return false })
   }
 
@@ -2395,8 +2465,9 @@
   }
 
   function legacyCopy(value) {
+    var area = null
     try {
-      var area = el('textarea')
+      area = el('textarea')
       area.value = value
       area.setAttribute('readonly', '')
       area.style.position = 'fixed'
@@ -2405,11 +2476,12 @@
       document.body.appendChild(area)
       area.select()
       area.setSelectionRange(0, area.value.length)
-      var ok = document.execCommand('copy')
-      area.remove()
-      return ok
+      return document.execCommand('copy')
     } catch (e) {
       return false
+    } finally {
+      // A throwing execCommand must not leave an invisible field behind.
+      if (area !== null && area.parentNode !== null) area.remove()
     }
   }
 
@@ -2421,9 +2493,13 @@
    * part and says so) instead of arriving as a failed response.
    */
   var TRANSCRIPT_MAX_BYTES = 1500000
+  /** One export at a time: a double tap must not copy two different replies. */
+  var transcriptInFlight = false
 
   function copyTranscript(targetId) {
     if (!targetId) return Promise.resolve(false)
+    if (transcriptInFlight) return Promise.resolve(false)
+    transcriptInFlight = true
     toast('正在整理会话内容…')
     return fetch(API + '/export?maxBytes=' + TRANSCRIPT_MAX_BYTES
       + '&sessionId=' + encodeURIComponent(targetId))
@@ -2442,6 +2518,13 @@
       })
       .catch(function (error) {
         toast('会话内容导出失败：' + (error && error.message ? error.message : error))
+        return false
+      })
+      .then(function (result) {
+        transcriptInFlight = false
+        return result
+      }, function () {
+        transcriptInFlight = false
         return false
       })
   }
@@ -2475,6 +2558,8 @@
     layer.appendChild(backdrop)
 
     var sheet = el('section', 'info-sheet')
+    sheet.setAttribute('role', 'dialog')
+    sheet.setAttribute('aria-label', '会话详情')
     var head = el('div', 'info-head')
     var titles = el('div', 'info-titles')
     titles.appendChild(el('div', 'info-title', row.title || '未命名会话'))
@@ -2503,16 +2588,18 @@
       var pct = Math.min(100, Math.round(row.usage.used / row.usage.size * 1000) / 10)
       var bar = el('div', 'info-bar')
       var fill = el('div', pct >= 90 ? 'info-bar-fill warn' : 'info-bar-fill')
-      fill.style.width = pct + '%'
+      fill.style.setProperty('--p', String(pct / 100))
       bar.appendChild(fill)
       list.appendChild(bar)
       line('上下文用量', fmtTokens(row.usage.used) + ' / ' + fmtTokens(row.usage.size)
         + ' tok（' + pct + '%）')
-      line('剩余', fmtTokens(Math.max(row.usage.size - row.usage.used, 0)) + ' tok')
+      line('剩余空间', fmtTokens(Math.max(row.usage.size - row.usage.used, 0)) + ' tok')
     } else {
-      line('上下文用量', '尚未观测到，打开一次会话后记录')
+      line('上下文用量', '打开或发消息后记录')
     }
-    if (row.createdAt) line('会话 ID', row.sessionId, true)
+    // Independent of createdAt: legacy rows have no decodable creation time, but
+    // the identifier is still the one fact the phone cannot otherwise show.
+    line('会话 ID', row.sessionId, true)
     sheet.appendChild(list)
 
     var actions = el('div', 'info-actions')
@@ -2525,8 +2612,9 @@
     var copyId = el('button', 'info-btn', '复制 ID')
     copyId.type = 'button'
     copyId.onclick = function () { copySessionId(row.sessionId) }
-    actions.appendChild(copyId)
+    // Same order as the row menu and the desktop menu: the whole thing, then the id.
     actions.appendChild(copyAll)
+    actions.appendChild(copyId)
     sheet.appendChild(actions)
 
     layer.appendChild(sheet)
@@ -3222,6 +3310,20 @@
   document.getElementById('head-title').onclick = openDrawer
   if (headNewBtn) headNewBtn.onclick = function () { choose(undefined, currentSessionCwd() || undefined) }
   if (wsPill) wsPill.onclick = openWorkspaceSheet
+  /*
+   * The header ring is the most visible usage affordance, so it has to lead
+   * somewhere: the same "会话详情" sheet the row menu opens, for the open
+   * conversation. With nothing open it falls back to the list.
+   */
+  if (meter) {
+    meter.onclick = function () {
+      var row = sessionId === null
+        ? null
+        : (sessions || []).filter(function (r) { return r.sessionId === sessionId })[0]
+      if (row) openSessionInfo(row)
+      else openDrawer()
+    }
+  }
 
   renderStatus()
   /*
