@@ -14,7 +14,7 @@
  */
 
 window.__ModuleLoader__.load({
-  id: 'dsh2agy',
+  id: '@sujc666/dsh2agy',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
     const HISTORY_WINDOW = 30
     const NS = 'dsh2agy'
     /* Build marker: lets the host confirm which module generation is loaded. */
-    const CLIENT_BUILD = '2026-12-05T04:50'
+    const CLIENT_BUILD = '2026-12-05T15:40'
 
     /* ------------------------------------------------------------- copy */
 
@@ -1610,7 +1610,7 @@ window.__ModuleLoader__.load({
            * 202: agy is still scanning its store. Keep whatever rows are already
            * shown, report the wait, and try again shortly.
            */
-          if (body.pending === true && !Array.isArray(body.groups)) {
+          if (body.pending === true) {
             setScanState({
               pending: true,
               slow: body.slow === true,
@@ -1804,7 +1804,7 @@ window.__ModuleLoader__.load({
           const response = await fetch(`${API}/session`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ sessionId: nextId }),
+            body: JSON.stringify({ sessionId: nextId, skipResume: true }),
           })
           const body = await response.json().catch(() => ({}))
           if (sessionIdRef.current !== nextId) return
@@ -2094,6 +2094,10 @@ window.__ModuleLoader__.load({
             pendingFromHostRef.current = false
             setHistoryBusy(false)
             setLoadingStartedAt(0)
+            if (typeof event.error === 'string' && event.error !== '') {
+              push({ role: 'error', text: fill(t('errorOpen'), { error: event.error }) })
+              return
+            }
             setHistoryWindow({
               start: typeof event.start === 'number' ? event.start : 0,
               hasMore: event.hasMore === true,

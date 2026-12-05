@@ -1942,7 +1942,7 @@
        * first scan can take over a minute; say so rather than spinning on a
        * list that will never arrive inside one request.
        */
-      if (body.pending === true && !Array.isArray(body.groups)) {
+      if (body.pending === true) {
         sessionsPending = true
         sessionsSlow = body.slow === true
         sessionsScanError = typeof body.scanError === 'string' ? body.scanError : ''
@@ -2166,7 +2166,7 @@
     fetch(API + '/session', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sessionId: target }),
+      body: JSON.stringify({ sessionId: target, skipResume: true }),
     }).then(readJson).then(function (body) {
       if (sessionId !== target) return
       sessionId = body.sessionId || target
@@ -2276,7 +2276,7 @@
         loadHistory(sessionId)
       }
       renderStatus()
-      schedulePoll(busy ? BUSY_INTERVAL : IDLE_INTERVAL)
+      schedulePoll(busy ? BUSY_INTERVAL : (pendingFromHost ? 800 : IDLE_INTERVAL))
     }).catch(function () {
       pollFailures += 1
       phase = 'reconnecting'
@@ -2341,8 +2341,8 @@
         }
         return
       case 'session':
-        sessionId = event.sessionId
-        renderStatus(); refreshSessions(); return
+        if (sessionId === null || busy) sessionId = event.sessionId
+        renderStatus(); return
       case 'running-sessions':
         if (Array.isArray(event.sessions)) { runningSessions = event.sessions; renderBanner() }
         return
@@ -2408,6 +2408,10 @@
         pendingFromHost = false
         historyPending = false
         endLoading()
+        if (typeof event.error === 'string' && event.error !== '') {
+          items = [{ role: 'error', text: '历史载入失败：' + event.error }]
+          render(); return
+        }
         historyStart = typeof event.start === 'number' ? event.start : 0
         historyHasMore = event.hasMore === true
         historyTotal = typeof event.total === 'number' ? event.total : 0

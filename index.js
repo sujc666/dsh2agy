@@ -9,7 +9,7 @@
  * traffic. We only spawn it, feed it prompts, and read what it reports.
  */
 
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
@@ -87,6 +87,66 @@ const FORWARD_KEYS = [
  * `ELECTRON_RUN_AS_NODE` is dropped: the parent is an Electron process and that
  * variable would corrupt the child.
  */
+/**
+ * Normalise a Windows `ProxyServer` registry value into a single proxy URL.
+ *
+ * Windows stores either a bare `host:port` (all protocols) or a semicolon list
+ * such as `http=127.0.0.1:7890;https=127.0.0.1:7890`. Return empty when no
+ * usable HTTP(S) proxy is present.
+ */
+function parseWindowsProxy(raw) {
+  const text = String(raw ?? '').trim()
+  if (text === '') return ''
+  let target = text
+  if (text.includes('=')) {
+    const parts = Object.fromEntries(
+      text.split(';').map((seg) => {
+        const eq = seg.indexOf('=')
+        return eq > 0 ? [seg.slice(0, eq).trim().toLowerCase(), seg.slice(eq + 1).trim()] : ['', '']
+      }),
+    )
+    target = parts.https || parts.http || ''
+  }
+  if (target === '') return ''
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target)) return target
+  return `http://${target}`
+}
+
+/**
+ * Discover the proxy `agy` should dial when `proxyUrl` is left empty.
+ *
+ * Order: explicit config -> inherited env vars -> Windows system proxy
+ * (`HKCU\...\Internet Settings`). `agy` itself does not read the Windows
+ * Internet Settings registry, so without this a machine behind a local system
+ * proxy hangs for 120s on every `session/load` and `session/list`.
+ */
+function resolveProxy(configured) {
+  const explicit = configured?.trim()
+  if (explicit) return explicit
+  for (const key of ['HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy', 'ALL_PROXY', 'all_proxy']) {
+    const val = process.env[key]?.trim()
+    if (val) return val
+  }
+  if (process.platform === 'win32') {
+    try {
+      const regKey = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'
+      const out = execFileSync('reg', ['query', regKey], {
+        encoding: 'utf8',
+        timeout: 2000,
+        windowsHide: true,
+      })
+      const enabled = /ProxyEnable\s+REG_DWORD\s+0x([0-9a-f]+)/i.exec(out)
+      if (!enabled || Number.parseInt(enabled[1], 16) === 0) return ''
+      const server = /ProxyServer\s+REG_SZ\s+(.+)/i.exec(out)
+      if (!server) return ''
+      return parseWindowsProxy(server[1])
+    } catch {
+      return ''
+    }
+  }
+  return ''
+}
+
 function childEnv(config) {
   const env = {}
   for (const key of FORWARD_KEYS) {
@@ -107,11 +167,14 @@ function childEnv(config) {
       env.HOMEPATH = match[2]
     }
   }
-  const proxy = config.proxyUrl?.trim()
+  const proxy = resolveProxy(config.proxyUrl)
   if (proxy) {
     env.HTTP_PROXY = proxy
     env.HTTPS_PROXY = proxy
+    env.http_proxy = proxy
+    env.https_proxy = proxy
     env.NO_PROXY = 'localhost,127.0.0.1,::1'
+    env.no_proxy = 'localhost,127.0.0.1,::1'
   }
   delete env.ELECTRON_RUN_AS_NODE
   return env
@@ -222,6 +285,8 @@ class AgyConnection {
     this.replay = null
     /** True only while a replay is being captured. */
     this.replaying = false
+    /** Serializes `session/load` replays so overlapping opens never clobber `this.replay`. */
+    this.loadQueue = Promise.resolve()
     /** Serializes turns: agy handles one prompt at a time per session. */
     this.queue = Promise.resolve()
     /** Turns accepted but not yet started; 0 means the agent is idle. */
@@ -356,7 +421,7 @@ class AgyConnection {
       this.lastUsage = null
     }
     this.sessionId = adopted
-    invalidateSessions()
+    markSessionsStale()
     this.emit({ type: 'session', sessionId: adopted, resumed: target !== undefined })
     return adopted
   }
@@ -366,27 +431,38 @@ class AgyConnection {
    *
    * `session/load` re-sends the stored turns as ordinary `session/update`
    * notifications, so the replay is captured into a transcript instead of
-   * being forwarded as if it were live output.
+   * being forwarded as if it were live output. Calls are serialized so two
+   * concurrent opens cannot overwrite each other's `replay` buffer.
    */
-  async loadHistory(sessionId) {
-    await this.start()
-    const cwd = this.config.cwd?.trim() || process.cwd()
-    this.replay = []
-    this.replaying = true
-    try {
-      const response = await this.#request('session/load', {
-        sessionId,
-        cwd,
-        mcpServers: [],
-      })
-      this.sessionId = response?.sessionId ?? sessionId
-    } finally {
-      this.replaying = false
+  loadHistory(sessionId) {
+    const run = async () => {
+      await this.start()
+      const cwd = this.config.cwd?.trim() || process.cwd()
+      const captured = []
+      this.replay = captured
+      this.replaying = true
+      try {
+        const response = await this.#request('session/load', {
+          sessionId,
+          cwd,
+          mcpServers: [],
+        })
+        const adopted = response?.sessionId ?? sessionId
+        if (this.sessionId !== adopted) {
+          this.lastTitle = ''
+          this.lastUsage = null
+        }
+        this.sessionId = adopted
+      } finally {
+        this.replaying = false
+        this.replay = null
+      }
+      this.emit({ type: 'session', sessionId: this.sessionId, resumed: true })
+      return captured
     }
-    const transcript = this.replay
-    this.replay = null
-    this.emit({ type: 'session', sessionId: this.sessionId, resumed: true })
-    return transcript
+    const next = this.loadQueue.then(run, run)
+    this.loadQueue = next.catch(() => undefined)
+    return next
   }
 
   /** Adopt a session if none is bound yet. */
@@ -854,6 +930,11 @@ function warmSessionCache(agent, config) {
   startSessionRefresh(agent, config)
 }
 
+/** Mark the cached list stale so the next read refreshes in the background without blanking the UI. */
+function markSessionsStale() {
+  sessionCache.at = 0
+}
+
 /** Drop the cache so the next read reflects a changed conversation. */
 function invalidateSessions() {
   sessionCache.rows = null
@@ -892,8 +973,15 @@ const HISTORY_CACHE_MS = 120000
  */
 function windowOf(req) {
   const params = new URL(String(req.url ?? '/'), 'http://localhost').searchParams
-  const limit = Number(params.get('limit') ?? params.get('tail'))
-  const before = Number(params.get('before'))
+  const rawLimit = params.get('limit') ?? params.get('tail')
+  const rawBefore = params.get('before')
+  /*
+   * Guard against null/empty before calling `Number(...)`: in JavaScript
+   * `Number(null)` is `0`, which made every initial request (no `before` param)
+   * slice `[0, 0)` and return an empty array even when `total` had 1000+ rows.
+   */
+  const limit = rawLimit !== null && rawLimit !== '' ? Number(rawLimit) : Number.NaN
+  const before = rawBefore !== null && rawBefore !== '' ? Number(rawBefore) : Number.NaN
   return {
     limit: Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 0,
     before: Number.isFinite(before) && before >= 0 ? Math.floor(before) : Number.NaN,
@@ -964,8 +1052,16 @@ function refreshHistory(agent, sessionId) {
       const oldest = [...historyCache.entries()].sort((a, b) => a[1].at - b[1].at)[0]
       if (oldest !== undefined) historyCache.delete(oldest[0])
     }
-    return rows
-  }).catch(() => undefined)
+    return { rows, error: null }
+  }).catch((error) => {
+    // Clear the in-flight marker so a subsequent open can retry cleanly.
+    const current = historyCache.get(sessionId)
+    if (current !== undefined && current.pending === pending) {
+      if (current.rows.length === 0) historyCache.delete(sessionId)
+      else delete current.pending
+    }
+    return { rows: null, error: String(error?.message ?? error) }
+  })
   if (entry !== undefined) entry.pending = pending
   else historyCache.set(sessionId, { rows: [], at: 0, pending })
   return pending
@@ -1667,7 +1763,6 @@ export function apply(ctx, config = {}) {
       }
       try {
         writePreferences(settings, prefs)
-      dropSessionCache(settings)
       } catch (error) {
         sendJson(res, 500, { error: String(error?.message ?? error) })
         return
@@ -1710,14 +1805,20 @@ export function apply(ctx, config = {}) {
          * the event stream; the reply only says the request was accepted.
          */
         if (target !== undefined) {
-          void agent.useSession(target).catch((error) => {
-            // `log` is rendered as a note by both surfaces; there is no
-            // standalone error event, and a note keeps the provider generic.
-            agent.emit({
-              type: 'log',
-              text: '无法打开该会话：' + String(error?.message ?? error),
+          /*
+           * When the caller is immediately going to call `/history`, `session/load`
+           * already adopts the conversation on `agy` and replays its transcript in
+           * one RPC. Skipping a separate `session/resume` avoids loading a huge
+           * conversation twice in a row.
+           */
+          if (body.skipResume !== true && agent.sessionId !== target) {
+            void agent.useSession(target).catch((error) => {
+              agent.emit({
+                type: 'log',
+                text: '无法打开该会话：' + String(error?.message ?? error),
+              })
             })
-          })
+          }
           sendJson(res, 202, { accepted: true, sessionId: target })
           return
         }
@@ -1751,24 +1852,56 @@ export function apply(ctx, config = {}) {
          */
         const cached = historyCache.get(sessionId)
         if (cached !== undefined && Array.isArray(cached.rows) && cached.rows.length > 0) {
-          // Serve what we have and refresh behind it, so a reopen is instant.
-          void refreshHistory(agent, sessionId)
+          // Serve what we have immediately; only refresh behind it when stale so
+          // scrolling back through older pages does not trigger redundant loads.
+          if (Date.now() - cached.at >= HISTORY_CACHE_MS) {
+            void refreshHistory(agent, sessionId)
+          }
           sendHistory(res, sessionId, cached.rows, windowOf(req))
           return
         }
         /*
-         * A first open has no cache to serve, and filling it takes ~90 s. Hold
-         * the caller for none of that: start the load, answer 202, and push the
-         * rows as a `history` event that both surfaces already poll for.
+         * A first open has no cache to serve. Coalesce concurrent requests for
+         * the same session onto one `session/load`. Wait briefly inline (6s)
+         * because a healthy `session/load` finishes in ~2–3s and can answer 200
+         * immediately; if it takes longer, return 202 and push a `history`
+         * event once it settles (including errors so clients never spin forever).
          */
         const win = windowOf(req)
-        void agent.loadHistory(sessionId).then((rows) => {
-          historyCache.set(sessionId, { rows, at: Date.now() })
-          // Reuse the same shaping so the event and the direct reply agree.
-          const payload = shapeHistory(sessionId, rows, win)
+        const pending = refreshHistory(agent, sessionId)
+        const SENTINEL = Symbol('pending')
+        const inline = await Promise.race([
+          pending,
+          new Promise((resolve) => {
+            const timer = setTimeout(() => resolve(SENTINEL), 6000)
+            if (typeof timer.unref === 'function') timer.unref()
+          }),
+        ])
+        if (inline !== SENTINEL) {
+          if (!inline || !Array.isArray(inline.rows)) {
+            sendJson(res, 502, { error: inline?.error || '历史载入失败，请稍后重试。' })
+            return
+          }
+          sendHistory(res, sessionId, inline.rows, win)
+          return
+        }
+        void pending.then((result) => {
+          if (!result || !Array.isArray(result.rows)) {
+            agent.emit({
+              type: 'history',
+              sessionId,
+              error: result?.error || '历史载入失败，请稍后重试。',
+              messages: [],
+              total: 0,
+              start: 0,
+              end: 0,
+              hasMore: false,
+              truncated: false,
+            })
+            return
+          }
+          const payload = shapeHistory(sessionId, result.rows, win)
           agent.emit({ type: 'history', ...payload })
-        }).catch((error) => {
-          agent.emit({ type: 'log', text: '历史载入失败：' + String(error?.message ?? error) })
         })
         sendJson(res, 202, { pending: true, sessionId })
       } catch (error) {
