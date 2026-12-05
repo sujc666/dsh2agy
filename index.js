@@ -725,13 +725,24 @@ class AgyConnection {
  * cached, so only the first call after a cold boot pays that cost; the panel
  * paints from cache immediately and refreshes in the background.
  */
-const sessionCache = { rows: null, at: 0 }
-const SESSION_CACHE_MS = 15000
+/*
+ * Cached conversation list.
+ *
+ * `session/list` makes agy walk every stored conversation, and this store is
+ * 191 MB across 41 files, so a cold call can exceed a minute. The cache is
+ * therefore never allowed to expire in a way that blocks a reader: once any
+ * rows are known they are served forever, and refreshes happen behind them.
+ */
+const sessionCache = { rows: null, at: 0, lastError: '' }
+/** How long a copy is considered fresh enough to skip a background refresh. */
+const SESSION_CACHE_MS = 60000
+/** A refresh that has run this long is reported as "still reading" to callers. */
+const SESSION_SLOW_MS = 30000
 
 /**
  * Persist the conversation list beside the preferences.
  *
- * The cold `session/list` costs about 90 s on a large store, so paying it on
+ * The cold `session/list` costs over a minute on a large store, so paying it on
  * every restart would make the plugin feel broken. Writing the rows to disk
  * lets the next boot paint immediately and refresh in the background.
  */
@@ -766,16 +777,47 @@ function writeSessionCache(config, rows) {
 
 /** One in-flight refresh at a time: concurrent opens join the same fetch. */
 let sessionRefresh = null
+/** When the current refresh started, so a slow one can be reported. */
+let sessionRefreshStartedAt = 0
 
 /**
- * Return the conversation list, refreshing behind a stale copy.
+ * Start a refresh if one is not already running.
  *
- * A cold `session/list` costs about a minute and a half on a large store, so the
- * reader must never wait for one if any rows are already known. The contract is
- * stale-while-revalidate: return what we have immediately, and kick a refresh
- * that the next read will see. Only a truly empty cache blocks.
+ * Never throws and never blocks: the promise is only used to know when the
+ * cache has been updated, not to answer a caller.
  */
-async function cachedSessions(agent, config) {
+function startSessionRefresh(agent, config) {
+  if (sessionRefresh !== null) return sessionRefresh
+  sessionRefreshStartedAt = Date.now()
+  sessionRefresh = agent.listSessions().then((rows) => {
+    sessionCache.rows = rows
+    sessionCache.at = Date.now()
+    sessionCache.lastError = ''
+    writeSessionCache(config, rows)
+    return rows
+  }).catch((error) => {
+    /*
+     * Keep the reason. `agy` reports an expired ACP credential as
+     * "Authentication required" only after a long retry, and without saying so
+     * the panel just looks like it never loads.
+     */
+    sessionCache.lastError = String(error?.message ?? error)
+  }).finally(() => {
+    sessionRefresh = null
+    sessionRefreshStartedAt = 0
+  })
+  return sessionRefresh
+}
+
+/**
+ * Read the conversation list without ever making a caller wait for agy.
+ *
+ * Returns `{ rows, pending, slow }`. With any cache at all — memory or disk —
+ * the rows are returned immediately and a refresh runs behind them. Only a
+ * completely empty cache returns `rows: null`, and even then the caller is told
+ * a refresh is in flight rather than being held until it finishes.
+ */
+function readSessions(agent, config) {
   if (sessionCache.rows === null) {
     const stored = readSessionCache(config)
     if (stored !== null) {
@@ -784,38 +826,49 @@ async function cachedSessions(agent, config) {
     }
   }
 
-  const refresh = () => {
-    if (sessionRefresh !== null) return sessionRefresh
-    sessionRefresh = agent.listSessions().then((rows) => {
-      sessionCache.rows = rows
-      sessionCache.at = Date.now()
-      writeSessionCache(config, rows)
-      return rows
-    }).finally(() => {
-      sessionRefresh = null
-    })
-    // A background refresh nobody awaits must not surface as an unhandled
-    // rejection; the next read will retry.
-    sessionRefresh.catch(() => undefined)
-    return sessionRefresh
-  }
+  const stale = sessionCache.rows !== null
+    && Date.now() - sessionCache.at >= SESSION_CACHE_MS
+  if (sessionCache.rows === null || stale) startSessionRefresh(agent, config)
 
-  if (sessionCache.rows !== null) {
-    const fresh = Date.now() - sessionCache.at < SESSION_CACHE_MS
-    if (!fresh) {
-      // Serve stale now, refresh for later. Never make the reader wait on it.
-      refresh()
-    }
-    return sessionCache.rows
-  }
+  const pending = sessionRefresh !== null
+  const slow = pending && sessionRefreshStartedAt > 0
+    && Date.now() - sessionRefreshStartedAt > SESSION_SLOW_MS
 
-  // Nothing cached at all: this one has to block, because an empty list would
-  // read as "you have no conversations" rather than "still loading".
+  return { rows: sessionCache.rows, pending, slow, error: sessionCache.lastError ?? '' }
+}
+
+/**
+ * Warm the cache at startup.
+ *
+ * Opening the panel is the moment the reader is least willing to wait, so the
+ * scan starts as soon as the plugin activates rather than on the first request.
+ */
+function warmSessionCache(agent, config) {
+  if (sessionCache.rows !== null) return
+  const stored = readSessionCache(config)
+  if (stored !== null) {
+    sessionCache.rows = stored.rows
+    sessionCache.at = stored.at
+    return
+  }
+  startSessionRefresh(agent, config)
+}
+
+/** Drop the cache so the next read reflects a changed conversation. */
+function invalidateSessions() {
+  sessionCache.rows = null
+  sessionCache.at = 0
+  sessionCache.lastError = ''
+}
+
+/** Forget both the memory and disk copies; the next read refetches. */
+function dropSessionCache(config) {
+  invalidateSessions()
   try {
-    return await refresh()
-  } catch (error) {
-    if (sessionCache.rows !== null) return sessionCache.rows
-    throw error
+    const file = sessionCacheFile(config)
+    if (existsSync(file)) rmSync(file, { force: true })
+  } catch {
+    // A cache file that cannot be removed is only a stale hint.
   }
 }
 
@@ -880,23 +933,6 @@ function refreshHistory(agent, sessionId) {
   if (entry !== undefined) entry.pending = pending
   else historyCache.set(sessionId, { rows: [], at: 0, pending })
   return pending
-}
-
-/** Drop the cache so the next read reflects a changed conversation. */
-function invalidateSessions() {
-  sessionCache.rows = null
-  sessionCache.at = 0
-}
-
-/** Forget both the memory and disk copies; the next read refetches. */
-function dropSessionCache(config) {
-  invalidateSessions()
-  try {
-    const file = sessionCacheFile(config)
-    if (existsSync(file)) rmSync(file, { force: true })
-  } catch {
-    // A cache file that cannot be removed is only a stale hint.
-  }
 }
 
 const runningMemory = new Map()
@@ -1184,6 +1220,22 @@ export function apply(ctx, config = {}) {
     subscribers.clear()
   }, 'dsh2agy: agent process')
 
+  /*
+   * Warm the conversation cache at activation.
+   *
+   * The first `session/list` on this store takes over a minute, and the reader
+   * is least willing to wait at the moment they open the panel. Starting the
+   * scan now means the rows are usually ready before anyone asks for them.
+   * Failure is expected when agy is not installed yet; the next request retries.
+   */
+  setTimeout(() => {
+    try {
+      warmSessionCache(ensure(), settings)
+    } catch {
+      // A cold start that cannot find agy is reported on first use instead.
+    }
+  }, 500)
+
   const guard = (req, res) => {
     const rejection = ctx.connection.requestRejection(req)
     if (rejection === undefined) return false
@@ -1379,7 +1431,24 @@ export function apply(ctx, config = {}) {
       if (guard(req, res)) return
       try {
         const agent = ensure()
-        const all = await cachedSessions(agent, settings)
+        /*
+         * Never await agy here: this store is 191 MB and a cold `session/list`
+         * takes over a minute. When nothing is cached yet the response says so
+         * instead of holding the connection open until the scan finishes.
+         */
+        const { rows: all, pending, slow, error: scanError } = readSessions(agent, settings)
+        if (all === null) {
+          sendJson(res, 202, {
+            pending: true,
+            slow,
+            scanError,
+            groups: [],
+            hidden: [],
+            collapsed: [],
+            totalSessions: 0,
+          })
+          return
+        }
         const prefs = readPreferences(settings)
         // Hidden conversations stay out of the working list but keep flowing
         // through the "hidden" array so the panel can offer a restore list.
@@ -1492,6 +1561,9 @@ export function apply(ctx, config = {}) {
           running: runningSessions.length,
           runningSessions,
           version: BUNDLE_VERSION,
+          pending,
+          slow,
+          scanError,
           totalSessions: visible.length,
           shownSessions: windowed.length,
         }

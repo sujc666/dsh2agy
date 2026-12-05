@@ -71,6 +71,9 @@ window.__ModuleLoader__.load({
       viewAll: '全部',
       historyLoaded: '已载入 {count} 条历史',
       queued: '排队中',
+      scanSlow: '会话库较大，Antigravity 正在读取…',
+      scanAuthTitle: 'Antigravity 的登录凭据已过期。',
+      scanAuthHint: '在 Antigravity 桌面应用中重新登录一次即可恢复。如果你装了 agy-powertools 并开了自动切换账号，切换后需要重新登录 ACP。',
       loadingTitle: '正在载入这段会话',
       loadingHint: '这段对话的历史较长，第一次打开需要一些时间。',
       loadingSlowHint: '这个会话历史很长，Antigravity 需要把它整个读一遍。请再等一会儿，载入完成后会自动显示。',
@@ -169,6 +172,9 @@ window.__ModuleLoader__.load({
       viewAll: 'All',
       historyLoaded: 'Loaded {count} earlier messages',
       queued: 'Queued',
+      scanSlow: 'Antigravity is reading a large conversation store…',
+      scanAuthTitle: 'The Antigravity sign-in has expired.',
+      scanAuthHint: 'Sign in again in the Antigravity desktop app. If agy-powertools is switching accounts for you, ACP needs a fresh sign-in after a switch.',
       loadingTitle: 'Loading this conversation',
       loadingHint: 'This conversation has a long history; the first open takes a while.',
       loadingSlowHint: 'Antigravity has to read this whole conversation. It will appear on its own once that finishes.',
@@ -800,6 +806,15 @@ window.__ModuleLoader__.load({
       .agy-card-meta span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 
       /* ---- skeleton ---- */
+      /* a long store scan needs a label that moves, not a static "loading" */
+      .agy-scan-note{display:flex;align-items:center;gap:9px;padding:14px;
+        font-size:12.5px;line-height:1.5;color:${T.text3};}
+      .agy-scan-note.agy-scan-fail{display:block;color:${T.error};font-size:12.5px;line-height:1.6;}
+      .agy-scan-hint{margin-top:6px;color:${T.text3};}
+      .agy-scan-spin{width:13px;height:13px;border-radius:50%;flex:none;
+        border:1.5px solid ${tint(T.text, 14)};border-top-color:${accent};
+        animation:agy-spin 900ms linear infinite;}
+
       /* ---- loading: an honest wait screen, not a fake transcript ---- */
       .agy-loading{display:flex;flex-direction:column;align-items:center;justify-content:center;
         gap:13px;min-height:60vh;padding:24px 12px;text-align:center;}
@@ -1497,6 +1512,8 @@ window.__ModuleLoader__.load({
       const [loadingStartedAt, setLoadingStartedAt] = React.useState(0)
       /* Turns accepted by the host but not yet started. */
       const [queueDepth, setQueueDepth] = React.useState(0)
+      /* Whether the host is still scanning agy's store for the conversation list. */
+      const [scanState, setScanState] = React.useState({ pending: false, slow: false, error: '' })
       const sessionIdRef = React.useRef(null)
       const busyRef = React.useRef(false)
       const historySeqRef = React.useRef(0)
@@ -1561,6 +1578,20 @@ window.__ModuleLoader__.load({
             setPickerError(String(body.error ?? `HTTP ${response.status}`))
             return null
           }
+          /*
+           * 202: agy is still scanning its store. Keep whatever rows are already
+           * shown, report the wait, and try again shortly.
+           */
+          if (body.pending === true && !Array.isArray(body.groups)) {
+            setScanState({
+              pending: true,
+              slow: body.slow === true,
+              error: typeof body.scanError === 'string' ? body.scanError : '',
+            })
+            window.setTimeout(() => { void refreshSessions() }, body.slow === true ? 3000 : 1500)
+            return null
+          }
+          setScanState({ pending: false, slow: false, error: '' })
           setPickerError('')
           setSessions(Array.isArray(body.sessions) ? body.sessions : [])
           setGroups(Array.isArray(body.groups) ? body.groups : [])
@@ -2141,7 +2172,13 @@ window.__ModuleLoader__.load({
             ),
             h('div', { className: 'agy-drawer-body' },
               sessions === null
-                ? h('div', { className: 'agy-note', style: { padding: '10px 14px' } }, t('loading'))
+                ? (/auth/i.test(scanState.error ?? '')
+                  ? h('div', { className: 'agy-scan-note agy-scan-fail' },
+                    h('div', null, t('scanAuthTitle')),
+                    h('div', { className: 'agy-scan-hint' }, t('scanAuthHint')))
+                  : h('div', { className: 'agy-scan-note' },
+                    h('span', { className: 'agy-scan-spin' }),
+                    h('span', null, scanState.slow ? t('scanSlow') : t('loading'))))
                 : pickerError !== ''
                   ? h('div', { className: 'agy-err', style: { margin: '10px 10px 0' } },
                     h('div', { className: 'agy-err-body' }, fill(t('errorList'), { error: pickerError })))

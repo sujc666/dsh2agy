@@ -471,6 +471,16 @@
                           flex: none; background: color-mix(in srgb, var(--text) 22%, transparent); }
   .loading-step.done::before { background: var(--primary); }
   .loading-step.done { color: var(--text-2); }
+  /* a long store scan needs a label that moves, not a static "loading" */
+  .scan-note { display: flex; align-items: center; gap: 9px; padding: 14px 18px;
+               font-size: 13px; line-height: 1.5; color: var(--muted); }
+  .scan-note.scan-fail { display: block; color: var(--danger); font-size: 13px;
+                         line-height: 1.6; }
+  .scan-hint { margin-top: 6px; color: var(--muted); font-size: 12.5px; }
+  .scan-spin { width: 13px; height: 13px; border-radius: 50%; flex: none;
+               border: 1.5px solid color-mix(in srgb, var(--text) 14%, transparent);
+               border-top-color: var(--primary);
+               animation: spin 900ms linear infinite; }
   .loading-exit { margin-top: 6px; border: 0; background: none; padding: 8px 14px;
                   border-radius: 9999px; font: inherit; font-size: 13px;
                   color: var(--muted); }
@@ -681,6 +691,12 @@
   var historySeq = 0
   /** Deduplicate overlapping /sessions fetches. */
   var sessionsInFlight = null
+  /* The host is still scanning agy's store; the list will arrive later. */
+  var sessionsPending = false
+  var sessionsSlow = false
+  /* Why the last scan failed, when agy reported a reason. */
+  var sessionsScanError = ''
+  var sessionsScanStartedAt = 0
   /** How many times the replay has been retried for the current conversation. */
   var historyAttempts = 0
   var HISTORY_MAX_ATTEMPTS = 3
@@ -1604,7 +1620,33 @@
         || String(row.workspace || '').toLowerCase().indexOf(needle) >= 0
     }
 
-    if (sessions === null) { body.appendChild(el('div', 'note', '加载中…')); return }
+    if (sessions === null) {
+      /*
+       * An auth failure is not a slow load: it will never finish on its own, so
+       * it gets an explanation and a fix instead of a spinner.
+       */
+      if (/auth/i.test(sessionsScanError)) {
+        var box0 = el('div', 'scan-note scan-fail')
+        box0.appendChild(el('div', null, 'Antigravity 的登录凭据已过期。'))
+        box0.appendChild(el('div', 'scan-hint',
+          '在 Antigravity 桌面应用中重新登录一次即可恢复。如果你装了 agy-powertools 并开了自动切换账号，切换后需要重新登录 ACP。'))
+        body.appendChild(box0)
+        return
+      }
+      /*
+       * Say why, and how long: a bare "加载中…" over a large store looks like a
+       * broken page. The elapsed counter proves the wait is real and moving.
+       */
+      var waited = sessionsScanStartedAt > 0 ? Math.round((Date.now() - sessionsScanStartedAt) / 1000) : 0
+      var msg = sessionsSlow
+        ? '会话库较大，Antigravity 正在读取…' + (waited > 0 ? '（已 ' + waited + ' 秒）' : '')
+        : '加载中…'
+      var box = el('div', 'scan-note')
+      box.appendChild(el('div', 'scan-spin'))
+      box.appendChild(el('div', null, msg))
+      body.appendChild(box)
+      return
+    }
     if (sessions.length === 0) { body.appendChild(el('div', 'note', '还没有保存过的会话')); return }
 
     var runningRows = runningSessions.filter(matches)
@@ -1853,6 +1895,24 @@
      * kept by the host.
      */
     sessionsInFlight = fetch(API + '/sessions?slim=1&limit=40').then(readJson).then(function (body) {
+      /*
+       * 202 means agy is still walking its store. This store is 191 MB, so the
+       * first scan can take over a minute; say so rather than spinning on a
+       * list that will never arrive inside one request.
+       */
+      if (body.pending === true && !Array.isArray(body.groups)) {
+        sessionsPending = true
+        sessionsSlow = body.slow === true
+        sessionsScanError = typeof body.scanError === 'string' ? body.scanError : ''
+        if (sessionsScanStartedAt === 0) sessionsScanStartedAt = Date.now()
+        renderStatus()
+        if (sessions === null) render()
+        setTimeout(refreshSessions, sessionsSlow ? 3000 : 1500)
+        return
+      }
+      sessionsPending = false
+      sessionsSlow = false
+      sessionsScanStartedAt = 0
       var flat = Array.isArray(body.sessions) ? body.sessions : []
       if (flat.length === 0 && Array.isArray(body.groups)) {
         /* Rows inside a group omit their workspace; inherit it from the key. */
