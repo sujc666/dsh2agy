@@ -884,10 +884,20 @@ const historyCache = new Map()
 const HISTORY_CACHE_LIMIT = 8
 const HISTORY_CACHE_MS = 120000
 
-/** Read `tail` off a request URL. */
-function tailOf(req) {
-  const raw = Number(new URL(String(req.url ?? '/'), 'http://localhost').searchParams.get('tail'))
-  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0
+/**
+ * Read the window request off a URL.
+ *
+ * `tail` is kept as an alias for `limit` so older callers keep working; `before`
+ * is the cursor a reader sends when scrolling back.
+ */
+function windowOf(req) {
+  const params = new URL(String(req.url ?? '/'), 'http://localhost').searchParams
+  const limit = Number(params.get('limit') ?? params.get('tail'))
+  const before = Number(params.get('before'))
+  return {
+    limit: Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 0,
+    before: Number.isFinite(before) && before >= 0 ? Math.floor(before) : Number.NaN,
+  }
 }
 
 /**
@@ -898,23 +908,49 @@ function tailOf(req) {
  * what was left behind. Individual rows are clipped too: a replay is for
  * orientation, not for re-reading every old tool dump.
  */
-function sendHistory(res, sessionId, all, tail) {
+function shapeHistory(sessionId, all, query) {
   const MAX_ROW = 4000
-  const sliced = tail > 0 && all.length > tail ? all.slice(-tail) : all
+  const total = all.length
+  /*
+   * Serve one window, newest first.
+   *
+   * `before` is the index to stop at (exclusive) and `limit` the window size,
+   * so a long conversation can be read backwards a screenful at a time instead
+   * of shipping and rendering hundreds of rows the reader never asked for.
+   * Omitting `before` starts from the newest end.
+   */
+  const end = Number.isFinite(query.before) && query.before >= 0
+    ? Math.min(Math.floor(query.before), total)
+    : total
+  const limit = query.limit > 0 ? Math.floor(query.limit) : total
+  const start = Math.max(0, end - limit)
+  const window = all.slice(start, end)
+
   let clipped = false
-  const messages = sliced.map((row) => {
+  const messages = window.map((row) => {
     if (typeof row.text === 'string' && row.text.length > MAX_ROW) {
       clipped = true
       return { ...row, text: row.text.slice(0, MAX_ROW) + '\n\n…（历史较长，已截断）' }
     }
     return row
   })
-  sendJson(res, 200, {
+
+  return {
     sessionId,
     messages,
-    total: all.length,
-    truncated: messages.length < all.length || clipped,
-  })
+    total,
+    /** Index of the first row in this window; pass it as `before` to go back. */
+    start,
+    end,
+    /** Whether older rows exist before `start`. */
+    hasMore: start > 0,
+    truncated: clipped,
+  }
+}
+
+/** Answer a history request with one window. */
+function sendHistory(res, sessionId, all, query) {
+  sendJson(res, 200, shapeHistory(sessionId, all, query))
 }
 
 /** Refill one conversation's replay in the background, coalescing callers. */
@@ -1717,7 +1753,7 @@ export function apply(ctx, config = {}) {
         if (cached !== undefined && Array.isArray(cached.rows) && cached.rows.length > 0) {
           // Serve what we have and refresh behind it, so a reopen is instant.
           void refreshHistory(agent, sessionId)
-          sendHistory(res, sessionId, cached.rows, tailOf(req))
+          sendHistory(res, sessionId, cached.rows, windowOf(req))
           return
         }
         /*
@@ -1725,23 +1761,12 @@ export function apply(ctx, config = {}) {
          * the caller for none of that: start the load, answer 202, and push the
          * rows as a `history` event that both surfaces already poll for.
          */
-        const tail = tailOf(req)
+        const win = windowOf(req)
         void agent.loadHistory(sessionId).then((rows) => {
           historyCache.set(sessionId, { rows, at: Date.now() })
-          const MAX_ROW = 4000
-          const sliced = tail > 0 && rows.length > tail ? rows.slice(-tail) : rows
-          const messages = sliced.map((row) => (
-            typeof row.text === 'string' && row.text.length > MAX_ROW
-              ? { ...row, text: row.text.slice(0, MAX_ROW) + '\n\n…（历史较长，已截断）' }
-              : row
-          ))
-          agent.emit({
-            type: 'history',
-            sessionId,
-            messages,
-            total: rows.length,
-            truncated: messages.length < rows.length,
-          })
+          // Reuse the same shaping so the event and the direct reply agree.
+          const payload = shapeHistory(sessionId, rows, win)
+          agent.emit({ type: 'history', ...payload })
         }).catch((error) => {
           agent.emit({ type: 'log', text: '历史载入失败：' + String(error?.message ?? error) })
         })

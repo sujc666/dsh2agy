@@ -471,6 +471,16 @@
                           flex: none; background: color-mix(in srgb, var(--text) 22%, transparent); }
   .loading-step.done::before { background: var(--primary); }
   .loading-step.done { color: var(--text-2); }
+  /* ---- older history: the affordance and the end marker ---- */
+  .older-more { display: block; width: 100%; margin: 0 0 4px; padding: 11px 14px;
+                border: 0; border-radius: 12px;
+                background: var(--surface); color: var(--primary);
+                font: inherit; font-size: 13px; font-weight: 500; }
+  .older-more:active { background: var(--raise); }
+  .older-done { padding: 10px 4px 2px; text-align: center;
+                font-size: 12px; color: var(--muted); }
+  .older-tip { padding: 10px 4px; text-align: center; }
+
   /* a long store scan needs a label that moves, not a static "loading" */
   .scan-note { display: flex; align-items: center; gap: 9px; padding: 14px 18px;
                font-size: 13px; line-height: 1.5; color: var(--muted); }
@@ -689,6 +699,18 @@
   }
   /** Monotonic token to ignore stale history replies after switching sessions. */
   var historySeq = 0
+  /*
+   * History is fetched one window at a time, newest first.
+   *
+   * A long conversation can hold hundreds of rows; rendering them all to show
+   * the last screenful costs both transfer and paint time. `historyStart` is the
+   * cursor for the next older window.
+   */
+  var HISTORY_WINDOW = 30
+  var historyStart = 0
+  var historyHasMore = false
+  var historyTotal = 0
+  var olderInFlight = false
   /** Deduplicate overlapping /sessions fetches. */
   var sessionsInFlight = null
   /* The host is still scanning agy's store; the list will arrive later. */
@@ -1425,6 +1447,26 @@
       stream.appendChild(empty)
     }
 
+    /*
+     * The "older messages" affordance.
+     *
+     * Scrolling to the top also loads, but nothing on screen says more exists,
+     * so the state is made visible: a count of what is still behind, or the
+     * total once everything is loaded.
+     */
+    if (sessionId !== null && historyTotal > 0 && items.length > 0) {
+      var more
+      if (historyHasMore) {
+        more = el('button', 'older-more', '载入更早的消息（还有 ' + historyStart + ' 条）')
+        more.type = 'button'
+        more.onclick = function () { loadOlder() }
+      } else {
+        more = el('div', 'older-done', '已到对话开头 · 共 ' + historyTotal + ' 条')
+      }
+      more.setAttribute('data-row', 'more')
+      stream.appendChild(more)
+    }
+
     var index = 0
     while (index < items.length) {
       var item = items[index]
@@ -1970,7 +2012,7 @@
     historyAttempts += 1
     beginLoading()
     render()
-    return fetch(API + '/history?tail=30&sessionId=' + encodeURIComponent(target))
+    return fetch(API + '/history?limit=' + HISTORY_WINDOW + '&sessionId=' + encodeURIComponent(target))
       .then(readJson)
       .then(function (body) {
         if (seq !== historySeq || target !== sessionId) return
@@ -1994,6 +2036,10 @@
           render()
           return
         }
+        // Remember where this window starts so scrolling up can ask for more.
+        historyStart = typeof body.start === 'number' ? body.start : 0
+        historyHasMore = body.hasMore === true
+        historyTotal = typeof body.total === 'number' ? body.total : rows.length
         var merged = []
         rows.forEach(function (row) {
           var prev = merged[merged.length - 1]
@@ -2020,6 +2066,57 @@
         if (seq !== historySeq || pendingFromHost) return
         historyPending = false; endLoading(); render()
       })
+  }
+
+  /**
+   * Fetch the window just before the one on screen and prepend it.
+   *
+   * Keeps the reader where they were: the new rows are added above and the
+   * scroll offset is shifted by the height they occupy, so the content under
+   * the finger does not jump.
+   */
+  function loadOlder() {
+    if (olderInFlight || !historyHasMore || sessionId === null || historyStart <= 0) return
+    olderInFlight = true
+    var target = sessionId
+    var cursor = historyStart
+    var before = stream.scrollHeight - stream.scrollTop
+
+    // A visible "loading older" row, so the tap has feedback.
+    var tip = el('div', 'note older-tip', '正在载入更早的消息…')
+    stream.insertBefore(tip, stream.firstChild)
+
+    fetch(API + '/history?limit=' + HISTORY_WINDOW + '&before=' + cursor
+      + '&sessionId=' + encodeURIComponent(target))
+      .then(readJson)
+      .then(function (body) {
+        tip.remove()
+        if (target !== sessionId) return
+        if (body.pending === true) return
+        var rows = Array.isArray(body.messages) ? body.messages : []
+        historyStart = typeof body.start === 'number' ? body.start : 0
+        historyHasMore = body.hasMore === true
+        if (rows.length === 0) { historyHasMore = false; render(); return }
+        var merged = []
+        rows.forEach(function (row) {
+          var prev = merged[merged.length - 1]
+          if (prev && prev.role === row.role
+            && (row.role === 'user' || row.role === 'agent' || row.role === 'thought')) {
+            prev.text += row.text
+          } else {
+            merged.push(Object.assign({}, row))
+          }
+        })
+        // Drop the "loaded N messages" note so it does not accumulate.
+        items = merged.concat(items.filter(function (it) {
+          return !(it.role === 'note' && it.text.indexOf('已载入') === 0)
+        }))
+        render()
+        // Restore the reading position: the prepended rows are now above us.
+        stream.scrollTop = stream.scrollHeight - before
+      })
+      .catch(function () { tip.remove() })
+      .then(function () { olderInFlight = false }, function () { olderInFlight = false })
   }
 
   function choose(target) {
@@ -2052,6 +2149,10 @@
     sessionId = target
     historyPending = true
     historyRequested = true
+    historyStart = 0
+    historyHasMore = false
+    historyTotal = 0
+    olderInFlight = false
     busy = false
     phase = 'starting'
     renderStatus()
@@ -2187,6 +2288,18 @@
     })
   }
 
+  /*
+   * Reaching the top asks for the next older window.
+   *
+   * Guarded by the same `olderInFlight` flag the button uses, so a fast scroll
+   * cannot fire a dozen overlapping requests.
+   */
+  stream.addEventListener('scroll', function () {
+    if (stream.scrollTop > 60) return
+    if (!historyHasMore || olderInFlight) return
+    loadOlder()
+  }, { passive: true })
+
   function startPolling() {
     if (pollTimer !== null) clearTimeout(pollTimer)
     schedulePoll(0)
@@ -2295,6 +2408,9 @@
         pendingFromHost = false
         historyPending = false
         endLoading()
+        historyStart = typeof event.start === 'number' ? event.start : 0
+        historyHasMore = event.hasMore === true
+        historyTotal = typeof event.total === 'number' ? event.total : 0
         var rows = Array.isArray(event.messages) ? event.messages : []
         if (rows.length === 0) {
           items = [{ role: 'note', text: '这个会话没有可显示的历史。' }]

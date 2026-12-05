@@ -20,6 +20,8 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const API = '/dsh2agy'
+    /** Rows per history window; older rows load on demand. */
+    const HISTORY_WINDOW = 30
     const NS = 'dsh2agy'
     /* Build marker: lets the host confirm which module generation is loaded. */
     const CLIENT_BUILD = '2026-12-05T04:50'
@@ -74,6 +76,8 @@ window.__ModuleLoader__.load({
       historyLoaded: '已载入 {count} 条历史',
       queued: '排队中',
       scanSlow: '会话库较大，Antigravity 正在读取…',
+      olderMore: '载入更早的消息（还有 {count} 条）',
+      olderDone: '已到对话开头 · 共 {count} 条',
       panelCrashed: '面板渲染出错了。',
       scanAuthTitle: 'Antigravity 的登录凭据已过期。',
       scanAuthHint: '在 Antigravity 桌面应用中重新登录一次即可恢复。如果你装了 agy-powertools 并开了自动切换账号，切换后需要重新登录 ACP。',
@@ -176,6 +180,8 @@ window.__ModuleLoader__.load({
       historyLoaded: 'Loaded {count} earlier messages',
       queued: 'Queued',
       scanSlow: 'Antigravity is reading a large conversation store…',
+      olderMore: 'Load earlier messages ({count} older)',
+      olderDone: 'Start of conversation · {count} total',
       panelCrashed: 'The panel failed to render.',
       scanAuthTitle: 'The Antigravity sign-in has expired.',
       scanAuthHint: 'Sign in again in the Antigravity desktop app. If agy-powertools is switching accounts for you, ACP needs a fresh sign-in after a switch.',
@@ -810,6 +816,15 @@ window.__ModuleLoader__.load({
       .agy-card-meta span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 
       /* ---- skeleton ---- */
+      /* ---- older history: the affordance and the end marker ---- */
+      .agy-older-more{display:block;width:100%;box-sizing:border-box;margin:0 0 4px;
+        padding:10px 14px;border:0;border-radius:${T.rM};background:${T.l1};
+        color:${accent};font:inherit;font-size:12.5px;font-weight:500;cursor:pointer;
+        transition:background .15s ease-out;}
+      .agy-older-more:hover{background:${T.l2};}
+      .agy-older-more:focus-visible{outline:2px solid ${T.focus};outline-offset:1px;}
+      .agy-older-done{padding:9px 4px 2px;text-align:center;font-size:11.5px;color:${T.text3};}
+
       /* a long store scan needs a label that moves, not a static "loading" */
       .agy-scan-note{display:flex;align-items:center;gap:9px;padding:14px;
         font-size:12.5px;line-height:1.5;color:${T.text3};}
@@ -1516,6 +1531,13 @@ window.__ModuleLoader__.load({
       const [loadingStartedAt, setLoadingStartedAt] = React.useState(0)
       /* Turns accepted by the host but not yet started. */
       const [queueDepth, setQueueDepth] = React.useState(0)
+      /*
+       * History is fetched one window at a time, newest first.
+       *
+       * A long conversation can hold hundreds of rows; rendering them all to
+       * show the last screenful costs both transfer and paint time.
+       */
+      const [historyWindow, setHistoryWindow] = React.useState({ start: 0, hasMore: false, total: 0 })
       /* Whether the host is still scanning agy's store for the conversation list. */
       const [scanState, setScanState] = React.useState({ pending: false, slow: false, error: '' })
       const sessionIdRef = React.useRef(null)
@@ -1523,6 +1545,8 @@ window.__ModuleLoader__.load({
       const historySeqRef = React.useRef(0)
       /* True while the host is replaying and the rows will arrive as an event. */
       const pendingFromHostRef = React.useRef(false)
+      /* One older-window request at a time. */
+      const olderBusyRef = React.useRef(false)
       const busy = phase === 'starting' || phase === 'working'
       const offline = phase === 'failed' || phase === 'reconnecting'
       sessionIdRef.current = sessionId
@@ -1635,7 +1659,8 @@ window.__ModuleLoader__.load({
         setLoadingStartedAt(Date.now())
         setHistoryBusy(true)
         try {
-          const response = await fetch(`${API}/history?sessionId=${encodeURIComponent(target)}`)
+          const response = await fetch(
+            `${API}/history?limit=${HISTORY_WINDOW}&sessionId=${encodeURIComponent(target)}`)
           const body = await response.json().catch(() => ({}))
           if (seq !== historySeqRef.current || sessionIdRef.current !== target) return
           if (!response.ok) {
@@ -1653,6 +1678,12 @@ window.__ModuleLoader__.load({
             push({ role: 'note', text: t('historyEmpty') })
             return
           }
+          // Remember where this window starts so scrolling up can ask for more.
+          setHistoryWindow({
+            start: typeof body.start === 'number' ? body.start : 0,
+            hasMore: body.hasMore === true,
+            total: typeof body.total === 'number' ? body.total : rows.length,
+          })
           const merged = []
           for (const row of rows) {
             const previous = merged[merged.length - 1]
@@ -1678,6 +1709,59 @@ window.__ModuleLoader__.load({
           }
         }
       }, [t])
+
+      /**
+       * Fetch the window before the one on screen and prepend it.
+       *
+       * The scroll offset is shifted by the height the new rows occupy so the
+       * content under the reader does not jump.
+       */
+      const loadOlder = React.useCallback(async () => {
+        const target = sessionIdRef.current
+        const cursor = historyWindow.start
+        if (target === null || cursor <= 0 || !historyWindow.hasMore || olderBusyRef.current) return
+        olderBusyRef.current = true
+        const node = scroller.current
+        const anchor = node === null ? 0 : node.scrollHeight - node.scrollTop
+        try {
+          const response = await fetch(
+            `${API}/history?limit=${HISTORY_WINDOW}&before=${cursor}&sessionId=${encodeURIComponent(target)}`)
+          const body = await response.json().catch(() => ({}))
+          if (sessionIdRef.current !== target) return
+          if (!response.ok || body.pending === true) return
+          const rows = Array.isArray(body.messages) ? body.messages : []
+          setHistoryWindow({
+            start: typeof body.start === 'number' ? body.start : 0,
+            hasMore: body.hasMore === true,
+            total: typeof body.total === 'number' ? body.total : historyWindow.total,
+          })
+          if (rows.length === 0) return
+          const merged = []
+          for (const row of rows) {
+            const previous = merged[merged.length - 1]
+            if (previous !== undefined && previous.role === row.role
+              && (row.role === 'user' || row.role === 'agent' || row.role === 'thought')) {
+              previous.text += row.text
+              continue
+            }
+            merged.push({ ...row, at: '' })
+          }
+          setItems((previous) => [
+            ...merged,
+            ...previous.filter((entry) => !(entry.role === 'note'
+              && typeof entry.text === 'string' && entry.text.startsWith('已载入'))),
+          ])
+          // Restore the reading position after React has painted the new rows.
+          window.requestAnimationFrame(() => {
+            const box = scroller.current
+            if (box !== null) box.scrollTop = box.scrollHeight - anchor
+          })
+        } catch {
+          // A failed window leaves the cursor where it was; the reader can retry.
+        } finally {
+          olderBusyRef.current = false
+        }
+      }, [historyWindow])
 
       const chooseSession = React.useCallback(async (nextId) => {
         setDrawerOpen(false)
@@ -1706,6 +1790,8 @@ window.__ModuleLoader__.load({
 
         sessionIdRef.current = nextId
         setSessionId(nextId)
+        setHistoryWindow({ start: 0, hasMore: false, total: 0 })
+        olderBusyRef.current = false
         setHistoryBusy(true)
         setPhase('starting')
         /*
@@ -1827,6 +1913,8 @@ window.__ModuleLoader__.load({
       const onStreamScroll = () => {
         const node = scroller.current
         if (node === null) return
+        // Reaching the top asks for the next older window.
+        if (node.scrollTop <= 60 && historyWindow.hasMore) void loadOlder()
         const top = node.scrollTop <= 8
         const bottom = node.scrollTop + node.clientHeight >= node.scrollHeight - 16
         setAtTop(top)
@@ -2006,6 +2094,11 @@ window.__ModuleLoader__.load({
             pendingFromHostRef.current = false
             setHistoryBusy(false)
             setLoadingStartedAt(0)
+            setHistoryWindow({
+              start: typeof event.start === 'number' ? event.start : 0,
+              hasMore: event.hasMore === true,
+              total: typeof event.total === 'number' ? event.total : 0,
+            })
             const rows = Array.isArray(event.messages) ? event.messages : []
             if (rows.length === 0) {
               push({ role: 'note', text: t('historyEmpty') })
@@ -2382,6 +2475,24 @@ window.__ModuleLoader__.load({
           }, t('loadingExit')),
         )
         : null
+      /*
+       * The "older messages" affordance.
+       *
+       * Scrolling to the top also loads, but nothing on screen says more exists,
+       * so the state is made visible: what is still behind, or the total once
+       * everything is loaded.
+       */
+      const olderAffordance = sessionId !== null && historyWindow.total > 0 && items.length > 0
+        ? (historyWindow.hasMore
+          ? h('button', {
+            type: 'button',
+            className: 'agy-older-more',
+            onClick: () => void loadOlder(),
+          }, fill(t('olderMore'), { count: historyWindow.start }))
+          : h('div', { className: 'agy-older-done' },
+            fill(t('olderDone'), { count: historyWindow.total })))
+        : null
+
       const launch = items.length === 0 && !busy && !historyBusy && sessionId === null
         ? h('div', { className: 'agy-launch' },
           h('div', { className: 'agy-launch-inner' },
@@ -2534,6 +2645,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'agy-stream', ref: scroller, onScroll: onStreamScroll },
             launch,
             skeleton,
+            olderAffordance,
             rendered,
             busy || (historyBusy && !awaitingHistory)
               ? h('div', { className: 'agy-busy' },
