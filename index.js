@@ -636,7 +636,26 @@ class AgyConnection {
     this.sessionId = adopted
     this.lastCwd = cwd
     this.sessionCwds.set(adopted, cwd)
-    if (!target) this.freshSessions.add(adopted)
+    if (!target) {
+      this.freshSessions.add(adopted)
+      /*
+       * A new conversation inherits the draft policy.
+       *
+       * The launchpad's pill edits `draftPermission`, which is what the next
+       * conversation should start with. Without this the choice made before the
+       * conversation existed would be silently discarded, and the new thread
+       * would fall back to "ask" while the pill still showed something else.
+       */
+      const prefs = readPreferences(this.config)
+      if (prefs.draftPermission === 'auto' || prefs.draftPermission === 'deny') {
+        prefs.sessionPermissions[adopted] = prefs.draftPermission
+        try {
+          writePreferences(this.config, prefs)
+        } catch {
+          // A failed write must not fail the conversation itself.
+        }
+      }
+    }
     markSessionsStale()
     this.emit({
       type: 'session',
@@ -871,10 +890,13 @@ class AgyConnection {
     const allowLabel = allowOnce !== undefined ? 'Allow once' : 'Always allow'
     const standing = allowOnce === undefined && allowAlways !== undefined
 
-    // Check per-workspace permission policy before pausing for manual input.
-    const activeCwd = this.lastCwd || this.resolveKnownCwd(this.busySessionId ?? this.sessionId)
-    const activeWorkspace = workspaceFromPath(activeCwd)
-    const policy = getWorkspacePermission(readPreferences(this.config), activeCwd, activeWorkspace)
+    /*
+     * Apply the conversation's own policy before pausing for manual input.
+     *
+     * The policy is per conversation, so the answer follows the thread the
+     * request came from rather than the folder it happens to sit in.
+     */
+    const policy = getSessionPermission(readPreferences(this.config), this.busySessionId ?? this.sessionId)
     if (policy === 'auto' || policy === 'deny') {
       const chosen = policy === 'auto' ? allow : deny
       const decision = policy === 'auto' ? 'allowed' : 'denied'
@@ -1707,13 +1729,19 @@ async function readJson(req, limit = 65536) {
 
 /**
  * Persistent view preferences: hidden conversations, collapsed workspaces, and
- * per-workspace permission policies (`ask` | `auto` | `deny`).
+ * per-conversation permission policies (`ask` | `auto` | `deny`).
+ *
+ * The policy belongs to ONE conversation, not to a folder: two conversations in
+ * the same project can legitimately want different answers (a read-only audit
+ * versus a refactor), and a folder-wide switch silently changed the behaviour of
+ * every other thread in it. `draftPermission` carries the choice made on the
+ * launchpad, before the conversation exists.
  *
  * Stored beside the plugin's own data rather than in the agent's store, because
  * these are this panel's opinions, not Antigravity's. A missing or corrupt file
  * degrades to empty sets so the panel always opens.
  */
-const VALID_WORKSPACE_PERMS = new Set(['ask', 'auto', 'deny'])
+const VALID_PERMISSIONS = new Set(['ask', 'auto', 'deny'])
 
 function dataBaseDir(config) {
   return config?.dataDir?.trim() || join(homedir(), '.dsh', 'dsh2agy')
@@ -1723,60 +1751,46 @@ function preferencesFile(config) {
   return join(dataBaseDir(config), 'preferences.json')
 }
 
-/** Normalize a workspace path or label into a stable lookup key for permissions. */
-function workspacePermKey(raw) {
-  if (typeof raw !== 'string') return ''
-  const trimmed = raw.trim()
-  if (trimmed === '') return ''
-  const looksLikePath = trimmed.startsWith('file://')
-    || trimmed.includes('/')
-    || trimmed.includes('\\')
-    || /^[a-zA-Z]:/.test(trimmed)
-  if (looksLikePath) {
-    const norm = normalizeCwd(trimmed)
-    if (norm !== '') return process.platform === 'win32' ? norm.toLowerCase() : norm
-  }
-  return trimmed.toLowerCase()
+/** Normalize a conversation id into the key used by the permission map. */
+function sessionPermKey(raw) {
+  return typeof raw === 'string' ? raw.trim() : ''
 }
 
-/** Resolve the effective permission policy (`ask` | `auto` | `deny`) for a workspace. */
-function getWorkspacePermission(prefs, cwd, workspace) {
-  const map = prefs?.workspacePermissions
-  if (map === null || typeof map !== 'object') return 'ask'
-  const candidates = []
-  const cwdKey = workspacePermKey(cwd)
-  if (cwdKey !== '') candidates.push(cwdKey)
-  const wsKey = workspacePermKey(workspace)
-  if (wsKey !== '' && !candidates.includes(wsKey)) candidates.push(wsKey)
-  const derivedWs = workspacePermKey(workspaceFromPath(cwd))
-  if (derivedWs !== '' && !candidates.includes(derivedWs)) candidates.push(derivedWs)
-  for (const key of candidates) {
-    const val = map[key]
-    if (val === 'auto' || val === 'deny') return val
+/**
+ * Resolve the effective permission policy (`ask` | `auto` | `deny`) for one
+ * conversation. Without an id the draft choice applies, so the launchpad can
+ * show what the next conversation will use.
+ */
+function getSessionPermission(prefs, sessionId) {
+  const key = sessionPermKey(sessionId)
+  if (key === '') {
+    const draft = prefs?.draftPermission
+    return draft === 'auto' || draft === 'deny' ? draft : 'ask'
   }
-  return 'ask'
+  const val = prefs?.sessionPermissions?.[key]
+  return val === 'auto' || val === 'deny' ? val : 'ask'
 }
 
 /** Read the preference sets, tolerating any failure. */
 function readPreferences(config) {
-  const empty = { hidden: new Set(), collapsed: new Set(), workspacePermissions: {} }
+  const empty = { hidden: new Set(), collapsed: new Set(), sessionPermissions: {}, draftPermission: 'ask' }
   try {
     const file = preferencesFile(config)
     if (!existsSync(file)) return empty
     const parsed = JSON.parse(readFileSync(file, 'utf8'))
-    const workspacePermissions = {}
-    if (parsed.workspacePermissions && typeof parsed.workspacePermissions === 'object') {
-      for (const [k, v] of Object.entries(parsed.workspacePermissions)) {
-        const key = workspacePermKey(k)
-        if (key !== '' && (v === 'auto' || v === 'deny')) {
-          workspacePermissions[key] = v
-        }
+    const sessionPermissions = {}
+    if (parsed.sessionPermissions && typeof parsed.sessionPermissions === 'object') {
+      for (const [k, v] of Object.entries(parsed.sessionPermissions)) {
+        const key = sessionPermKey(k)
+        if (key !== '' && (v === 'auto' || v === 'deny')) sessionPermissions[key] = v
       }
     }
+    const draft = parsed.draftPermission
     return {
       hidden: new Set(Array.isArray(parsed.hidden) ? parsed.hidden.filter((v) => typeof v === 'string') : []),
       collapsed: new Set(Array.isArray(parsed.collapsed) ? parsed.collapsed.filter((v) => typeof v === 'string') : []),
-      workspacePermissions,
+      sessionPermissions,
+      draftPermission: draft === 'auto' || draft === 'deny' ? draft : 'ask',
     }
   } catch {
     return empty
@@ -1787,16 +1801,20 @@ function readPreferences(config) {
 function writePreferences(config, prefs) {
   const file = preferencesFile(config)
   const cleanPerms = {}
-  if (prefs.workspacePermissions && typeof prefs.workspacePermissions === 'object') {
-    for (const key of Object.keys(prefs.workspacePermissions).sort()) {
-      const val = prefs.workspacePermissions[key]
-      if (val === 'auto' || val === 'deny') cleanPerms[key] = val
+  if (prefs.sessionPermissions && typeof prefs.sessionPermissions === 'object') {
+    for (const key of Object.keys(prefs.sessionPermissions).sort()) {
+      const val = prefs.sessionPermissions[key]
+      if (key !== '' && (val === 'auto' || val === 'deny')) cleanPerms[key] = val
     }
   }
+  const draft = prefs.draftPermission === 'auto' || prefs.draftPermission === 'deny'
+    ? prefs.draftPermission
+    : 'ask'
   const payload = JSON.stringify({
     hidden: [...prefs.hidden].sort(),
     collapsed: [...prefs.collapsed].sort(),
-    workspacePermissions: cleanPerms,
+    sessionPermissions: cleanPerms,
+    draftPermission: draft,
   }, null, 2)
   mkdirSync(dirname(file), { recursive: true })
   const temp = `${file}.tmp`
@@ -1921,7 +1939,7 @@ function sessionMetaFor(config, agent, sessionId) {
     || null
   const steps = extra?.steps ?? cached?.steps ?? 0
   const prefs = readPreferences(config)
-  const workspacePermission = getWorkspacePermission(prefs, cwd, workspace)
+  const permission = getSessionPermission(prefs, sessionId)
   return {
     sessionId,
     title,
@@ -1931,7 +1949,7 @@ function sessionMetaFor(config, agent, sessionId) {
     updatedAt,
     steps,
     usage,
-    workspacePermission,
+    permission,
   }
 }
 
@@ -2296,7 +2314,8 @@ export function apply(ctx, config = {}) {
         title: connection?.lastTitle || meta?.title || '',
         createdAt: meta?.createdAt ?? '',
         updatedAt: meta?.updatedAt ?? '',
-        workspacePermission: getWorkspacePermission(prefs, activeCwd || settings.cwd, activeWs),
+        permission: getSessionPermission(prefs, activeId),
+        draftPermission: getSessionPermission(prefs, null),
         agent: connection?.agentInfo ?? null,
         version: BUNDLE_VERSION,
         clientBuild,
@@ -2353,7 +2372,8 @@ export function apply(ctx, config = {}) {
         title: connection?.lastTitle || meta?.title || '',
         createdAt: meta?.createdAt ?? '',
         updatedAt: meta?.updatedAt ?? '',
-        workspacePermission: getWorkspacePermission(prefs, activeCwd || settings.cwd, activeWs),
+        permission: getSessionPermission(prefs, activeId),
+        draftPermission: getSessionPermission(prefs, null),
         agent: connection?.agentInfo ?? null,
         runningSessions: collectRunningSessions(settings, connection),
       })
@@ -2400,7 +2420,8 @@ export function apply(ctx, config = {}) {
             defaultCwd,
             hidden: [],
             collapsed: [],
-            workspacePermissions: readPreferences(settings).workspacePermissions,
+            sessionPermissions: readPreferences(settings).sessionPermissions,
+            draftPermission: readPreferences(settings).draftPermission,
             totalSessions: 0,
           })
           return
@@ -2446,10 +2467,7 @@ export function apply(ctx, config = {}) {
         }
         const workspaces = [...wsMap.values()]
           .filter((ws) => ws.cwd !== '')
-          .map((ws) => ({
-            ...ws,
-            permission: getWorkspacePermission(prefs, ws.cwd, ws.name),
-          }))
+          .map((ws) => ({ ...ws }))
           .sort((a, b) => String(b.latestAt).localeCompare(String(a.latestAt)))
 
         const visible = sessions.filter((row) => row.hidden !== true)
@@ -2537,6 +2555,8 @@ export function apply(ctx, config = {}) {
             updatedAt: row.updatedAt,
             ...(row.createdAt ? { createdAt: row.createdAt } : {}),
             ...(usage && usage.size > 0 ? { usage } : {}),
+            // The row's own policy, so a surface can show it without a second call.
+            permission: getSessionPermission(prefs, row.sessionId),
             running: row.running === true,
             hidden: row.hidden === true,
           }
@@ -2552,7 +2572,6 @@ export function apply(ctx, config = {}) {
           return {
             workspace: group.workspace,
             cwd: groupCwd,
-            permission: getWorkspacePermission(prefs, groupCwd, group.workspace),
             running: group.running,
             latestAt: group.latestAt,
             // The group key is the workspace; repeating it per row is dead weight.
@@ -2567,7 +2586,8 @@ export function apply(ctx, config = {}) {
           hidden: hiddenRows.map((row) => slim(row, true)),
           hiddenIds: hiddenRows.map((row) => row.sessionId),
           collapsed: [...prefs.collapsed],
-          workspacePermissions: prefs.workspacePermissions,
+          sessionPermissions: prefs.sessionPermissions,
+          draftPermission: prefs.draftPermission,
           current: agent.sessionId,
           running: runningSessions.length,
           runningSessions,
@@ -2620,27 +2640,25 @@ export function apply(ctx, config = {}) {
         prefs.collapsed.delete(target)
       } else if (action === 'show-all') {
         prefs.hidden.clear()
-      } else if (action === 'workspace-permission' && target !== '') {
+      } else if (action === 'session-permission') {
+        /*
+         * One conversation's approval policy.
+         *
+         * An empty target means the launchpad draft: the choice made before any
+         * conversation exists, applied to the next one that starts.
+         */
         const value = typeof body.value === 'string' ? body.value.trim() : ''
-        if (!VALID_WORKSPACE_PERMS.has(value)) {
-          sendJson(res, 400, { error: 'invalid workspace permission (expected ask, auto, or deny)' })
+        if (!VALID_PERMISSIONS.has(value)) {
+          sendJson(res, 400, { error: 'invalid permission (expected ask, auto, or deny)' })
           return
         }
-        const key = workspacePermKey(target)
+        const key = sessionPermKey(target)
         if (key === '') {
-          sendJson(res, 400, { error: 'invalid target' })
-          return
-        }
-        const altWorkspace = typeof body.workspace === 'string' ? workspacePermKey(body.workspace) : ''
-        const derivedWorkspace = workspacePermKey(workspaceFromPath(target))
-        if (value === 'ask') {
-          delete prefs.workspacePermissions[key]
-          if (altWorkspace !== '') delete prefs.workspacePermissions[altWorkspace]
-          if (derivedWorkspace !== '') delete prefs.workspacePermissions[derivedWorkspace]
+          prefs.draftPermission = value
+        } else if (value === 'ask') {
+          delete prefs.sessionPermissions[key]
         } else {
-          prefs.workspacePermissions[key] = value
-          if (altWorkspace !== '' && altWorkspace !== key) delete prefs.workspacePermissions[altWorkspace]
-          if (derivedWorkspace !== '' && derivedWorkspace !== key) delete prefs.workspacePermissions[derivedWorkspace]
+          prefs.sessionPermissions[key] = value
         }
       } else {
         sendJson(res, 400, { error: 'unknown action' })
@@ -2655,7 +2673,8 @@ export function apply(ctx, config = {}) {
       sendJson(res, 200, {
         hidden: [...prefs.hidden].sort(),
         collapsed: [...prefs.collapsed].sort(),
-        workspacePermissions: prefs.workspacePermissions,
+        sessionPermissions: prefs.sessionPermissions,
+        draftPermission: prefs.draftPermission,
       })
     },
   }), 'dsh2agy: POST preferences')

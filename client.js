@@ -148,13 +148,15 @@ window.__ModuleLoader__.load({
       createdAt: '创建时间',
       workspace: '工作区',
       workspacePerm: '工作区权限',
+      sessionPerm: '命令权限',
+      permForNext: '新建会话的命令权限',
       permAsk: '每次审批',
       permAuto: '自动允许',
       permDeny: '自动拒绝',
       permAskDesc: '执行命令前弹窗确认（默认）',
       permAutoDesc: '该工作区的命令自动放行',
       permDenyDesc: '该工作区的命令自动拒绝',
-      permSaved: '已将 {workspace} 权限设为「{mode}」',
+      permSaved: '权限已设为「{mode}」',
       autoAllowed: '已自动允许',
       autoDenied: '已自动拒绝',
       noUsageYet: '打开或发消息后记录',
@@ -283,13 +285,15 @@ window.__ModuleLoader__.load({
       createdAt: 'Created',
       workspace: 'Workspace',
       workspacePerm: 'Workspace permission',
+      sessionPerm: 'Command permission',
+      permForNext: 'Permission for a new conversation',
       permAsk: 'Ask',
       permAuto: 'Auto-allow',
       permDeny: 'Auto-deny',
       permAskDesc: 'Prompt before running commands (default)',
       permAutoDesc: 'Automatically allow commands in this workspace',
       permDenyDesc: 'Automatically deny commands in this workspace',
-      permSaved: '{workspace} permission set to "{mode}"',
+      permSaved: 'Permission set to "{mode}"',
       autoAllowed: 'Auto-allowed',
       autoDenied: 'Auto-denied',
       noUsageYet: 'Recorded after opening or replying',
@@ -443,18 +447,6 @@ window.__ModuleLoader__.load({
         box-shadow:0 8px 28px ${tint(T.text, 20)},0 0 0 1px ${tint(T.text, 7)};
         animation:agy-menu-in 150ms cubic-bezier(.16,1,.3,1);transform-origin:top right;}
       .agy-meter-divider{height:1px;background:${T.b1};margin:8px 0;}
-      .agy-meter-perm-label{font-size:${T.t4};color:${T.text3};margin-bottom:5px;
-        display:flex;align-items:center;justify-content:space-between;gap:6px;}
-      .agy-perm-seg{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;
-        padding:3px;border-radius:${T.rS};background:${T.l1};}
-      .agy-perm-seg button{border:0;border-radius:6px;padding:5px 4px;background:none;
-        color:${T.text2};font:inherit;font-size:11.5px;font-weight:500;cursor:pointer;
-        transition:background .12s ease-out,color .12s ease-out;}
-      .agy-perm-seg button:hover{color:${T.text};}
-      .agy-perm-seg button.active{background:${T.bg};color:${T.text};font-weight:600;
-        box-shadow:0 1px 3px ${tint(T.text, 12)};}
-      .agy-perm-seg button.active.auto{color:${T.success};}
-      .agy-perm-seg button.active.deny{color:${T.error};}
       .agy-meter-actions{display:grid;grid-template-columns:1fr auto;gap:6px;margin-top:9px;}
       .agy-meter-act{display:inline-flex;align-items:center;justify-content:center;gap:5px;
         height:28px;padding:0 10px;border:0;border-radius:${T.rS};background:${T.l1};
@@ -985,6 +977,12 @@ window.__ModuleLoader__.load({
       .agy-ws-pill svg{flex:none;color:${T.text3};}
       .agy-ws-pill-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
       .agy-ws-pill-caret{flex:none;font-size:9px;color:${T.text3};}
+      /* the permission pill takes the semantic colour of the mode it holds */
+      .agy-ws-pill.auto{color:${T.success};}
+      .agy-ws-pill.auto svg{color:${T.success};}
+      .agy-ws-pill.deny{color:${T.error};}
+      .agy-ws-pill.deny svg{color:${T.error};}
+      .agy-input-hint{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
       .agy-ws-menu{position:absolute;bottom:calc(100% + 8px);left:0;z-index:61;
         width:min(300px,calc(100vw - 44px));padding:6px;border-radius:${T.rM};
         background:${T.bg};transform-origin:bottom left;
@@ -1025,10 +1023,10 @@ window.__ModuleLoader__.load({
       .agy-group-perm.auto{color:${T.success};}
       .agy-group-perm.deny{color:${T.error};}
       .agy-group-perm:focus-visible{opacity:1;outline:2px solid ${T.focus};outline-offset:1px;}
-      .agy-perm-menu{position:absolute;top:28px;right:0;z-index:65;width:214px;padding:6px;
+      .agy-perm-menu{position:absolute;bottom:calc(100% + 8px);left:0;z-index:65;width:230px;padding:6px;
         border-radius:${T.rM};background:${T.bg};
         box-shadow:0 8px 28px ${tint(T.text, 20)},0 0 0 1px ${tint(T.text, 7)};
-        animation:agy-menu-in 150ms cubic-bezier(.16,1,.3,1);transform-origin:top right;}
+        animation:agy-menu-in 150ms cubic-bezier(.16,1,.3,1);transform-origin:bottom left;}
       .agy-perm-menu-head{padding:4px 8px 6px;font-size:11.5px;font-weight:600;color:${T.text3};
         overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
       .agy-perm-opt{display:flex;align-items:flex-start;gap:8px;width:100%;padding:7px 8px;
@@ -1794,6 +1792,10 @@ window.__ModuleLoader__.load({
       const [customWsOpen, setCustomWsOpen] = React.useState(false)
       const [customWsValue, setCustomWsValue] = React.useState('')
       const [permMenuFor, setPermMenuFor] = React.useState(null)
+      /** Policy of the open conversation, mirrored from /state for the composer. */
+      const [sessionPermission, setSessionPermissionState] = React.useState('ask')
+      /** Policy the next conversation will inherit, set on the launchpad. */
+      const [draftPermission, setDraftPermission] = React.useState('ask')
       const [copyingSession, setCopyingSession] = React.useState(false)
       const [toast, setToast] = React.useState('')
       const toastTimerRef = React.useRef(null)
@@ -1919,6 +1921,7 @@ window.__ModuleLoader__.load({
           })
           setHiddenSessions((Array.isArray(body.sessions) ? body.sessions : []).filter((row) => row.hidden === true))
           setCollapsedGroups(Array.isArray(body.collapsed) ? body.collapsed : [])
+          if (typeof body.draftPermission === 'string') setDraftPermission(body.draftPermission)
           if (Array.isArray(body.runningSessions)) setRunningSessions(body.runningSessions)
           if (body.agent) setAgent(body.agent)
           return body.current ?? null
@@ -1958,15 +1961,21 @@ window.__ModuleLoader__.load({
         }
       }, [refreshSessions])
 
-      const setWorkspacePermission = React.useCallback(async (target, value, label) => {
-        if (!target) return
+      /**
+       * Save the approval policy of ONE conversation.
+       *
+       * An empty target is the launchpad draft: the choice the next
+       * conversation inherits, so the composer can offer the control before the
+       * conversation exists.
+       */
+      const setSessionPermission = React.useCallback(async (target, value) => {
         setPermMenuFor(null)
-        const ok = await setPreference('workspace-permission', target, { value, workspace: label || '' })
+        const ok = await setPreference('session-permission', target, { value })
         if (ok) {
           const modeLabel = value === 'auto'
             ? t('permAuto')
             : (value === 'deny' ? t('permDeny') : t('permAsk'))
-          showToast(fill(t('permSaved'), { workspace: label || target, mode: modeLabel }))
+          showToast(fill(t('permSaved'), { workspace: modeLabel, mode: '' }))
         }
       }, [setPreference, showToast, t])
 
@@ -2233,9 +2242,11 @@ window.__ModuleLoader__.load({
               if (cancelled || state === null) return
               if (state.agent) setAgent(state.agent)
               if (Array.isArray(state.runningSessions)) setRunningSessions(state.runningSessions)
+              if (typeof state.draftPermission === 'string') setDraftPermission(state.draftPermission)
               if (sessionIdRef.current !== null && state.sessionId === sessionIdRef.current) {
                 setPhase(state.busy === true ? 'working' : (state.running ? 'ready' : 'idle'))
                 if (state.usage) setUsage(state.usage)
+                if (typeof state.permission === 'string') setSessionPermissionState(state.permission)
               } else {
                 setPhase('ready')
               }
@@ -2739,14 +2750,12 @@ window.__ModuleLoader__.load({
                         const groupCwd = group.cwd
                           || workspaces.find((ws) => ws.name === key)?.cwd
                           || ''
-                        const groupPerm = group.permission
-                          || workspaces.find((ws) => ws.name === key)?.permission
-                          || 'ask'
-                        const permTarget = groupCwd || key
-                        const permOpen = permMenuFor === key
-                        const permLabel = groupPerm === 'auto'
-                          ? t('permAuto')
-                          : (groupPerm === 'deny' ? t('permDeny') : t('permAsk'))
+                        /*
+                         * No permission control on the group header: the policy
+                         * is per conversation, so it lives in the composer. A
+                         * folder-wide switch here silently changed every thread
+                         * in the folder.
+                         */
                         return h('div', { key: `g-${key || '_'}` },
                           h('div', { className: 'agy-group-row' },
                             h('button', {
@@ -2764,57 +2773,6 @@ window.__ModuleLoader__.load({
                                 : null,
                               h('span', { className: 'agy-group-count' }, String(group.sessions.length)),
                             ),
-                            permTarget !== ''
-                              ? h('div', { className: 'agy-group-perm-wrap' },
-                                h('button', {
-                                  type: 'button',
-                                  className: groupPerm === 'ask'
-                                    ? 'agy-group-perm'
-                                    : `agy-group-perm set ${groupPerm}`,
-                                  title: `${t('workspacePerm')}：${permLabel}`,
-                                  'aria-label': `${t('workspacePerm')}：${permLabel}`,
-                                  'aria-expanded': permOpen,
-                                  onClick: (event) => {
-                                    event.stopPropagation()
-                                    setPermMenuFor((curr) => (curr === key ? null : key))
-                                  },
-                                }, h(IconShield)),
-                                permOpen
-                                  ? [
-                                    h('div', {
-                                      key: 'p-scrim',
-                                      className: 'agy-menu-scrim',
-                                      onClick: () => setPermMenuFor(null),
-                                    }),
-                                    h('div', { key: 'p-menu', className: 'agy-perm-menu', role: 'menu' },
-                                      h('div', { className: 'agy-perm-menu-head' },
-                                        `${key || workspaceNameOf(groupCwd)} · ${t('workspacePerm')}`),
-                                      [
-                                        { id: 'ask', name: t('permAsk'), desc: t('permAskDesc') },
-                                        { id: 'auto', name: t('permAuto'), desc: t('permAutoDesc') },
-                                        { id: 'deny', name: t('permDeny'), desc: t('permDenyDesc') },
-                                      ].map((opt) => h('button', {
-                                        key: opt.id,
-                                        type: 'button',
-                                        className: groupPerm === opt.id ? 'agy-perm-opt active' : 'agy-perm-opt',
-                                        role: 'menuitemradio',
-                                        'aria-checked': groupPerm === opt.id,
-                                        onClick: (event) => {
-                                          event.stopPropagation()
-                                          void setWorkspacePermission(permTarget, opt.id, key || workspaceNameOf(groupCwd))
-                                        },
-                                      },
-                                        h('div', { className: 'agy-perm-opt-body' },
-                                          h('div', { className: `agy-perm-opt-name ${opt.id}` }, opt.name),
-                                          h('div', { className: 'agy-perm-opt-desc' }, opt.desc),
-                                        ),
-                                        groupPerm === opt.id ? h('span', { className: 'agy-ws-check' }, '✓') : null,
-                                      )),
-                                    ),
-                                  ]
-                                  : null,
-                              )
-                              : null,
                             groupCwd !== ''
                               ? h('button', {
                                 type: 'button',
@@ -3112,8 +3070,7 @@ window.__ModuleLoader__.load({
                         ? h('span', { className: `agy-ws-badge ${ws.permission}` },
                           ws.permission === 'auto' ? t('permAuto') : t('permDeny'))
                         : null,
-                      selected ? h('span', { className: 'agy-ws-check', 'aria-hidden': 'true' }, '✓') : null,
-                    )
+                      selected ? h('span', { className: 'agy-ws-check', 'aria-hidden': 'true' }, '✓') : null,                    )
                   }),
                 ),
                 h('div', { className: 'agy-ws-divider' }),
@@ -3152,13 +3109,79 @@ window.__ModuleLoader__.load({
         )
         : null
 
+      /*
+       * The approval policy belongs to the conversation, so its control lives
+       * with the composer that sends into it — beside the workspace pill, in the
+       * same quiet pill language. On the launchpad it edits the draft that the
+       * next conversation inherits.
+       */
+      const composerPerm = sessionId === null ? draftPermission : sessionPermission
+      const composerPermLabel = composerPerm === 'auto'
+        ? t('permAuto')
+        : (composerPerm === 'deny' ? t('permDeny') : t('permAsk'))
+      const permOpen = permMenuFor === 'composer'
+      const permissionPicker = offline
+        ? null
+        : h('div', { className: 'agy-ws-wrap' },
+          h('button', {
+            type: 'button',
+            className: composerPerm === 'ask' ? 'agy-ws-pill' : `agy-ws-pill ${composerPerm}`,
+            title: sessionId === null
+              ? `${t('sessionPerm')}：${composerPermLabel}`
+              : `${t('sessionPerm')}：${composerPermLabel}`,
+            'aria-label': `${t('sessionPerm')}：${composerPermLabel}`,
+            'aria-expanded': permOpen,
+            onClick: () => setPermMenuFor((curr) => (curr === 'composer' ? null : 'composer')),
+          },
+            h(IconShield),
+            h('span', { className: 'agy-ws-pill-name' }, composerPermLabel),
+          ),
+          permOpen
+            ? [
+              h('div', {
+                key: 'perm-scrim',
+                className: 'agy-menu-scrim',
+                onClick: () => setPermMenuFor(null),
+              }),
+              h('div', { key: 'perm-menu', className: 'agy-perm-menu', role: 'menu' },
+                h('div', { className: 'agy-perm-menu-head' },
+                  sessionId === null ? t('permForNext') : t('sessionPerm')),
+                [
+                  { id: 'ask', name: t('permAsk'), desc: t('permAskDesc') },
+                  { id: 'auto', name: t('permAuto'), desc: t('permAutoDesc') },
+                  { id: 'deny', name: t('permDeny'), desc: t('permDenyDesc') },
+                ].map((opt) => h('button', {
+                  key: opt.id,
+                  type: 'button',
+                  className: composerPerm === opt.id ? 'agy-perm-opt active' : 'agy-perm-opt',
+                  role: 'menuitemradio',
+                  'aria-checked': composerPerm === opt.id,
+                  onClick: (event) => {
+                    event.stopPropagation()
+                    void setSessionPermission(sessionId ?? '', opt.id)
+                  },
+                },
+                  h('div', { className: 'agy-perm-opt-body' },
+                    h('div', { className: `agy-perm-opt-name ${opt.id}` }, opt.name),
+                    h('div', { className: 'agy-perm-opt-desc' }, opt.desc),
+                  ),
+                  composerPerm === opt.id ? h('span', { className: 'agy-ws-check' }, '✓') : null,
+                )),
+              ),
+            ]
+            : null,
+        )
+
       const statusSlot = offline
         ? h('span', { className: 'agy-input-status off' },
           h('span', { className: 'agy-mini-dot' }), t('reconnecting'))
         : busy
           ? h('span', { className: 'agy-input-status busy' },
             h('span', { className: 'agy-mini-dot' }), t('thinking'))
-          : (workspacePicker ?? h('span', { className: 'agy-input-status' }, t('shortcutHint')))
+          : h('span', { className: 'agy-input-status' },
+            workspacePicker, permissionPicker,
+            h('span', { className: 'agy-input-hint' }, t('shortcutHint')))
+
 
       return h('div', { className: 'agy-root' },
         h('header', { className: 'agy-head' },
@@ -3184,10 +3207,11 @@ window.__ModuleLoader__.load({
             ? (() => {
               const activeCwd = currentSessionCwd()
               const activeWsName = currentRow?.workspace || workspaceNameOf(activeCwd) || ''
-              const activeWsEntry = workspaces.find((ws) => (activeCwd && ws.cwd.toLowerCase() === activeCwd.toLowerCase()) || (activeWsName && ws.name === activeWsName))
-              const activeGroupEntry = groups.find((grp) => grp.workspace === activeWsName)
-              const activePerm = activeWsEntry?.permission || activeGroupEntry?.permission || 'ask'
-              const permTarget = activeCwd || activeWsName
+              // The policy belongs to this conversation, not to its folder.
+              const activePerm = currentRow?.permission
+                || sessionPermission
+                || 'ask'
+              const permTarget = sessionId
               return h('div', { className: 'agy-meter-wrap' },
                 h('button', {
                   type: 'button',
@@ -3250,28 +3274,19 @@ window.__ModuleLoader__.load({
                           h('span', { className: 'agy-meter-val', title: activeCwd || activeWsName }, activeWsName),
                         )
                         : null,
+                      /*
+                       * The meter panel used to carry a permission segmented
+                       * control. The policy is per conversation and now lives in
+                       * the composer, so the panel just reports it.
+                       */
                       permTarget !== ''
                         ? [
                           h('div', { key: 'p-div', className: 'agy-meter-divider' }),
-                          h('div', { key: 'p-lbl', className: 'agy-meter-perm-label' },
-                            h('span', null, t('workspacePerm')),
-                            h('span', null, activePerm === 'auto'
+                          h('div', { key: 'p-lbl', className: 'agy-meter-row' },
+                            h('span', { className: 'agy-meter-key' }, t('sessionPerm')),
+                            h('span', { className: 'agy-meter-val' }, activePerm === 'auto'
                               ? t('permAuto')
                               : (activePerm === 'deny' ? t('permDeny') : t('permAsk'))),
-                          ),
-                          h('div', { key: 'p-seg', className: 'agy-perm-seg', role: 'radiogroup' },
-                            [
-                              { id: 'ask', label: t('permAsk') },
-                              { id: 'auto', label: t('permAuto') },
-                              { id: 'deny', label: t('permDeny') },
-                            ].map((opt) => h('button', {
-                              key: opt.id,
-                              type: 'button',
-                              className: activePerm === opt.id ? `active ${opt.id}` : '',
-                              role: 'radio',
-                              'aria-checked': activePerm === opt.id,
-                              onClick: () => void setWorkspacePermission(permTarget, opt.id, activeWsName || workspaceNameOf(activeCwd)),
-                            }, opt.label)),
                           ),
                         ]
                         : null,

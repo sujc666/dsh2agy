@@ -219,18 +219,7 @@
   .menu-item[disabled] { opacity: .45; }
 
   /* workspace permission: a quiet shield beside the group's new-conversation button */
-  .group-perm { width: 44px; height: 44px; flex: none; display: inline-flex;
-                align-items: center; justify-content: center; border: 0;
-                border-radius: 9999px; background: none; color: var(--muted);
-                position: relative; }
-  .group-perm:active { background: var(--raise); color: var(--text); }
-  .group-perm.set { color: var(--text-2); }
-  .group-perm.set::after { content: ''; position: absolute; top: 12px; right: 12px;
-                           width: 5px; height: 5px; border-radius: 50%;
-                           background: var(--primary); }
-  .group-perm.set.auto { color: var(--primary); }
-  .group-perm.set.deny { color: var(--danger); }
-  .group-perm.set.deny::after { background: var(--danger); }
+  /* workspace permission: retired from the group header (per-conversation now) */
 
   /* stacks above the drawer (z 40/41) rather than replacing it */
   .perm-layer { position: absolute; inset: 0; z-index: 48; }
@@ -333,7 +322,9 @@
             display: flex; flex-direction: column; gap: 24px; }
 
   .you-wrap { display: flex; justify-content: flex-end; }
-  .you { position: relative; max-width: 84%; padding: 12px 16px 13px;
+  .you-col { display: flex; flex-direction: column; align-items: flex-end; gap: 4px;
+             max-width: 84%; }
+  .you { position: relative; max-width: 100%; padding: 12px 16px 13px;
          border-radius: 18px 18px 5px 18px;
          /* a filled bubble in real blue, lit from the top, with its own lift */
          background: linear-gradient(165deg, var(--primary) 0%,
@@ -359,6 +350,20 @@
                       to { opacity: 1; transform: none; } }
   .agent-actions { display: flex; align-items: center; gap: 10px;
                    font-size: 12px; color: var(--muted); }
+  /*
+   * The per-message copy control stays dim until the message is touched: a
+   * transcript full of labelled buttons reads as noise, and the glyph is the
+   * same affordance the code blocks already use.
+   */
+  .you-actions { display: flex; align-items: center; gap: 8px;
+                 font-size: 11.5px; color: var(--muted);
+                 opacity: .55; transition: opacity .15s ease-out; }
+  .you-wrap:active .you-actions, .you-col:focus-within .you-actions { opacity: 1; }
+  .you-actions .act-link { font-size: 11.5px; padding: 4px 6px; }
+  .agent-actions .act-link { opacity: .55; transition: opacity .15s ease-out; }
+  .agent:hover .agent-actions .act-link,
+  .agent:focus-within .agent-actions .act-link { opacity: 1; }
+  .act-link.copied { color: var(--primary); opacity: 1; }
   .act-link { border: 0; background: none; color: var(--muted);
               font: inherit; font-size: 12px; padding: 5px 7px; border-radius: 8px; }
   .act-link:active { background: var(--surface); }
@@ -654,6 +659,23 @@
   .ws-pill-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ws-pill-caret { flex: none; font-size: 10px; color: var(--muted); }
 
+  /*
+   * The approval policy belongs to the conversation, so its control sits with
+   * the composer that sends into that conversation — next to the workspace
+   * pill, in the same quiet pill language.
+   */
+  .perm-pill { display: inline-flex; align-items: center; gap: 5px;
+               flex: none; height: 30px; padding: 0 10px;
+               border: 0; border-radius: 9999px; background: none;
+               color: var(--muted); font: inherit; font-size: 12.5px; font-weight: 500;
+               min-width: 0; }
+  .perm-pill[hidden] { display: none; }
+  .perm-pill:active { background: var(--raise); color: var(--text); }
+  .perm-pill svg { flex: none; }
+  .perm-pill.auto { color: var(--primary); }
+  .perm-pill.deny { color: var(--danger); }
+  .perm-pill-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
   .ws-sheet { position: fixed; left: 8px; right: 8px;
               bottom: max(8px, env(safe-area-inset-bottom)); z-index: 41;
               max-height: 74vh; display: flex; flex-direction: column;
@@ -784,6 +806,7 @@
       <textarea class="input" id="input" placeholder="给 Antigravity 发指令…" rows="1"></textarea>
       <div class="input-foot">
         <button class="ws-pill" id="ws-pill" type="button" aria-label="选择新建会话的工作区" hidden></button>
+        <button class="perm-pill" id="perm-pill" type="button" aria-label="这段对话的命令权限"></button>
         <span class="input-status" id="status"></span>
         <button class="stop-btn" id="stop" type="button" aria-label="停止" hidden>
           <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
@@ -813,6 +836,7 @@
   var stopBtn = document.getElementById('stop')
   var statusEl = document.getElementById('status')
   var wsPill = document.getElementById('ws-pill')
+  var permPill = document.getElementById('perm-pill')
   var meter = document.getElementById('meter')
   var meterText = document.getElementById('meter-text')
   var headTitle = document.getElementById('head-title')
@@ -837,6 +861,10 @@
   var hiddenSessions = []
   var collapsedGroups = []
   var hiddenOpen = false
+  /** Policy for the next conversation; the open conversation's own policy wins. */
+  var draftPermission = 'ask'
+  /** Last `/state` snapshot, used when the list has not caught up yet. */
+  var lastState = null
   /** History is fetched once per page load, not on every poll. */
   var historyRequested = false
   /** True only while a history request is actually in flight. */
@@ -1105,17 +1133,25 @@
     return t.split(/(?<!\\)\|/).map(function (c) { return c.trim().replace(/\\\|/g, '|') })
   }
 
+  /**
+   * Copy one message's text.
+   *
+   * The button starts as a quiet glyph and only turns into a labelled control
+   * after a copy, so a transcript does not read as a wall of "复制" buttons.
+   */
   function copyBtn(text, cls) {
     var base = cls || 'act-link'
     var btn = el('button', base, '复制')
     btn.type = 'button'
+    btn.setAttribute('aria-label', '复制这条消息')
     /*
      * Same path as the row-level copy: one helper, one fallback.
      *
      * A per-message copy that silently does nothing on an insecure origin reads
      * as a bug in the feature that shipped beside it.
      */
-    btn.onclick = function () {
+    btn.onclick = function (event) {
+      if (event) event.stopPropagation()
       copyToClipboard(text).then(function (ok) {
         if (!ok) { toast('复制失败，请检查剪贴板权限'); return }
         btn.className = base + ' copied'
@@ -1335,7 +1371,24 @@
         wsPill.title = activeDraftCwd
       }
     }
-    statusEl.hidden = showWsPill
+    /*
+     * The permission pill follows the open conversation; on the launchpad it
+     * shows the draft choice that the next conversation will inherit.
+     */
+    if (permPill) {
+      var permValue = currentPermission()
+      permPill.hidden = offline
+      permPill.className = permValue === 'ask' ? 'perm-pill' : 'perm-pill ' + permValue
+      permPill.innerHTML = ''
+      permPill.appendChild(icon(ICON.shield, 13))
+      permPill.appendChild(el('span', 'perm-pill-name', permLabel(permValue)))
+      var permTip = sessionId === null
+        ? '新建会话的命令权限：' + permLabel(permValue)
+        : '这段对话的命令权限：' + permLabel(permValue)
+      permPill.title = permTip
+      permPill.setAttribute('aria-label', permTip)
+    }
+    statusEl.hidden = showWsPill || !offline && !busy
 
     statusEl.className = offline ? 'input-status off'
       : (busy ? 'input-status busy' : 'input-status')
@@ -1732,6 +1785,7 @@
         index++
       } else if (item.role === 'user') {
         node = el('div', 'you-wrap')
+        var youCol = el('div', 'you-col')
         var bubble = el('div', 'you', item.text)
         if (item.queued) {
           // Still waiting behind the running turn; say so rather than pretend
@@ -1739,7 +1793,14 @@
           bubble.className = 'you queued'
           bubble.appendChild(el('span', 'you-queued', '排队中'))
         }
-        node.appendChild(bubble)
+        youCol.appendChild(bubble)
+        // Every message can be copied on its own, including the ones the user
+        // sent — those are the ones people re-use most.
+        var youActions = el('div', 'you-actions')
+        youActions.appendChild(copyBtn(item.text))
+        if (item.at) youActions.appendChild(el('span', null, relTime(item.at)))
+        youCol.appendChild(youActions)
+        node.appendChild(youCol)
         index++
       } else if (item.role === 'note') {
         node = el('div', 'note', item.text)
@@ -1753,12 +1814,16 @@
       } else {
         node = el('div', 'agent')
         node.appendChild(renderMarkdown(item.text))
-        if (item.at) {
-          var actions = el('div', 'agent-actions')
-          actions.appendChild(copyBtn(item.text))
-          actions.appendChild(el('span', null, relTime(item.at)))
-          node.appendChild(actions)
-        }
+        /*
+         * Replayed rows carry no timestamp, so gating the action strip on `at`
+         * hid the copy button on every historical message — exactly the ones a
+         * reader wants to quote. The strip now always shows the copy control and
+         * only adds a time when the host provided one.
+         */
+        var actions = el('div', 'agent-actions')
+        actions.appendChild(copyBtn(item.text))
+        if (item.at) actions.appendChild(el('span', null, relTime(item.at)))
+        node.appendChild(actions)
         index++
       }
 
@@ -1839,22 +1904,28 @@
   }
 
   function permDescription(value) {
-    if (value === 'auto') return '该工作区的命令自动放行'
-    if (value === 'deny') return '该工作区的命令自动拒绝'
+    if (value === 'auto') return '这段对话的命令自动放行'
+    if (value === 'deny') return '这段对话的命令自动拒绝'
     return '执行命令前弹窗确认（默认）'
   }
 
+  /** The policy of the open conversation, or the draft choice on the launchpad. */
+  function currentPermission() {
+    if (sessionId === null) return draftPermission
+    var row = (sessions || []).filter(function (r) { return r.sessionId === sessionId })[0]
+    if (row && typeof row.permission === 'string') return row.permission
+    var state = lastState && typeof lastState.permission === 'string' ? lastState.permission : ''
+    return state !== '' ? state : 'ask'
+  }
+
   /**
-   * Pick the approval policy for one workspace.
+   * Pick the approval policy for ONE conversation.
    *
-   * This is the phone's copy of the desktop shield menu: the host stores one
-   * policy per workspace, so a change here is visible on the desktop too.
-   *
-   * Opened from inside the drawer, so it stacks on top of the drawer instead of
-   * replacing it — closing the sheet must put the reader back on the same list,
-   * at the same scroll position, not on a blank overlay.
+   * The policy is stored per conversation id, so two threads in the same folder
+   * can differ. On the launchpad the choice is kept as the draft that the next
+   * conversation inherits, which is why an empty target is valid here.
    */
-  function openPermissionSheet(targetCwd, label, current) {
+  function openPermissionSheet(target, label, current) {
     var existing = document.getElementById('dsh2agy-perm-sheet')
     if (existing !== null) existing.remove()
 
@@ -1871,11 +1942,11 @@
 
     var sheet = el('section', 'perm-sheet')
     sheet.setAttribute('role', 'dialog')
-    sheet.setAttribute('aria-label', '工作区权限')
+    sheet.setAttribute('aria-label', '命令权限')
     var head = el('div', 'perm-sheet-head')
     var titles = el('div', 'perm-sheet-titles')
-    titles.appendChild(el('div', 'perm-sheet-title', '工作区权限'))
-    titles.appendChild(el('div', 'perm-sheet-sub', label || targetCwd))
+    titles.appendChild(el('div', 'perm-sheet-title', '命令权限'))
+    titles.appendChild(el('div', 'perm-sheet-sub', label))
     head.appendChild(titles)
     var closeBtn = el('button', 'icon-btn')
     closeBtn.type = 'button'
@@ -1904,14 +1975,11 @@
       item.onclick = function () {
         layer.remove()
         if (current === opt.id) return
-        setPreference('workspace-permission', targetCwd, {
-          value: opt.id,
-          workspace: label || '',
-        }).then(function (ok) {
-          toast(ok
-            ? (label || targetCwd) + '：' + permLabel(opt.id)
-            : '权限保存失败，请稍后重试')
+        if (target === '') draftPermission = opt.id
+        setPreference('session-permission', target, { value: opt.id }).then(function (ok) {
+          toast(ok ? permLabel(opt.id) + '：已保存' : '权限保存失败，请稍后重试')
           if (ok) {
+            renderStatus()
             var host = document.getElementById('drawer-body')
             if (host !== null) renderDrawerBody(host)
           }
@@ -2171,30 +2239,10 @@
       gh.onclick = function () { toggleGroup(key, g.running) }
       headerRow.appendChild(gh)
       /*
-       * The permission policy decides whether a command pauses for approval,
-       * runs, or is refused. It is per workspace, so the control belongs on the
-       * workspace header rather than inside any one conversation.
-       *
-       * `groupCwd || key` mirrors the desktop: a group whose directory the host
-       * could not resolve (the unassigned bucket included) is still addressable
-       * by its workspace name, and the host normalizes either form.
+       * No permission control here any more: the policy is per conversation, so
+       * it lives in the composer next to the workspace pill. A folder-wide
+       * switch here silently changed every thread in the folder.
        */
-      var permTarget = groupCwd || key
-      if (permTarget !== '') {
-        var groupPerm = g.permission
-          || (workspaces.filter(function (ws) { return ws.name === key })[0] || {}).permission
-          || 'ask'
-        var permBtn = el('button', groupPerm === 'ask' ? 'group-perm' : 'group-perm set ' + groupPerm)
-        permBtn.type = 'button'
-        permBtn.title = '工作区权限：' + permLabel(groupPerm)
-        permBtn.setAttribute('aria-label', '工作区权限：' + permLabel(groupPerm))
-        permBtn.appendChild(icon(ICON.shield, 14))
-        permBtn.onclick = function (event) {
-          if (event) event.stopPropagation()
-          openPermissionSheet(permTarget, key || workspaceNameOf(groupCwd), groupPerm)
-        }
-        headerRow.appendChild(permBtn)
-      }
       if (groupCwd !== '') {
         var gNew = el('button', 'group-new')
         gNew.type = 'button'
@@ -2744,6 +2792,7 @@
         ? body.hidden
         : (Array.isArray(body.sessions) ? body.sessions : []).filter(function (r) { return r.hidden })
       collapsedGroups = Array.isArray(body.collapsed) ? body.collapsed : []
+      if (typeof body.draftPermission === 'string') draftPermission = body.draftPermission
       if (Array.isArray(body.runningSessions)) runningSessions = body.runningSessions
       if (phase === 'connecting' || phase === 'reconnecting') {
         phase = busy ? 'working' : 'ready'
@@ -3011,6 +3060,10 @@
       var cleared = clearTransientErrors()
       /* The poll is the first thing every load hits, so it carries the version. */
       if (body.version && body.version !== bundleVersion) bundleVersion = body.version
+      // Keep the latest snapshot: the permission pill reads it before the list
+      // has caught up with a freshly opened conversation.
+      lastState = body
+      if (typeof body.draftPermission === 'string') draftPermission = body.draftPermission
       if (Array.isArray(body.runningSessions)) {
         runningSessions = body.runningSessions
         renderBanner()
@@ -3310,6 +3363,20 @@
   document.getElementById('head-title').onclick = openDrawer
   if (headNewBtn) headNewBtn.onclick = function () { choose(undefined, currentSessionCwd() || undefined) }
   if (wsPill) wsPill.onclick = openWorkspaceSheet
+  /*
+   * The pill edits the policy of whatever the composer would send into: the
+   * open conversation, or the draft on the launchpad.
+   */
+  if (permPill) {
+    permPill.onclick = function () {
+      var target = sessionId === null ? '' : sessionId
+      var label = sessionId === null
+        ? '新建会话将沿用这个权限'
+        : ((sessions || []).filter(function (r) { return r.sessionId === sessionId })[0] || {}).title
+          || '当前对话'
+      openPermissionSheet(target, label, currentPermission())
+    }
+  }
   /*
    * The header ring is the most visible usage affordance, so it has to lead
    * somewhere: the same "会话详情" sheet the row menu opens, for the open
