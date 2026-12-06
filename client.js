@@ -3013,12 +3013,19 @@ window.__ModuleLoader__.load({
         setWsMenuOpen(false)
         window.requestAnimationFrame(() => { inputRef.current?.focus() })
       }
-      const workspacePicker = sessionId === null && !offline && !busy && activeDraftCwd !== ''
+      /*
+       * The workspace pill stays visible inside a conversation too: it reports
+       * where the open conversation lives, and picking another folder retargets
+       * the NEXT conversation. Hiding it once a conversation was open meant the
+       * folder could only be chosen before saying anything.
+       */
+      const composerCwd = sessionId === null ? activeDraftCwd : (currentSessionCwd() || activeDraftCwd)
+      const workspacePicker = !offline && composerCwd !== ''
         ? h('div', { className: 'agy-ws-wrap' },
           h('button', {
             type: 'button',
             className: 'agy-ws-pill',
-            title: `${t('chooseWorkspace')} · ${activeDraftCwd}`,
+            title: `${t('chooseWorkspace')} · ${composerCwd}`,
             'aria-label': t('chooseWorkspace'),
             'aria-expanded': wsMenuOpen,
             onClick: () => {
@@ -3027,7 +3034,7 @@ window.__ModuleLoader__.load({
             },
           },
             h(IconFolder),
-            h('span', { className: 'agy-ws-pill-name' }, workspaceNameOf(activeDraftCwd)),
+            h('span', { className: 'agy-ws-pill-name' }, workspaceNameOf(composerCwd)),
             h('span', { className: 'agy-ws-pill-caret', 'aria-hidden': 'true' }, '▾'),
           ),
           wsMenuOpen
@@ -3064,7 +3071,8 @@ window.__ModuleLoader__.load({
                         ? h('span', { className: `agy-ws-badge ${ws.permission}` },
                           ws.permission === 'auto' ? t('permAuto') : t('permDeny'))
                         : null,
-                      selected ? h('span', { className: 'agy-ws-check', 'aria-hidden': 'true' }, '✓') : null,                    )
+                      selected ? h('span', { className: 'agy-ws-check', 'aria-hidden': 'true' }, '✓') : null,
+                    )
                   }),
                 ),
                 h('div', { className: 'agy-ws-divider' }),
@@ -3167,10 +3175,10 @@ window.__ModuleLoader__.load({
         )
 
       /*
-       * The hint is the only thing that belongs in the status span: it is the
-       * part that may be truncated. The pills are separate flex children of the
-       * footer, because `.agy-input-status` clips (`overflow:hidden`) and would
-       * both squeeze them and cut off their popovers.
+       * The status text is the only thing that changes with phase; it must not
+       * replace the pills. Previously "thinking" swapped out the whole slot,
+       * which made the permission control vanish for the entire duration of a
+       * turn — exactly when a reader may want to loosen it.
        */
       const statusSlot = offline
         ? h('span', { className: 'agy-input-status off' },
@@ -3393,7 +3401,8 @@ window.__ModuleLoader__.load({
               /*
                * Pills sit directly in the footer, not inside the status span:
                * the status span clips its content, which hid these buttons and
-               * cut off their popovers.
+               * cut off their popovers. They are rendered regardless of phase,
+               * so a running turn no longer takes the permission control away.
                */
               h('div', { className: 'agy-foot-left' },
                 workspacePicker,
