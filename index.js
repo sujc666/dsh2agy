@@ -18,8 +18,8 @@ import { homedir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { createRequire } from 'node:module'
 import {
-  appendEntry, buildEntry, hasConversation, patchProjectInBuffer, projectOfConversation,
-  roundTrips, setProjectInSummary,
+  appendEntry, buildEntry, buildJetboxWriteSummaryRequest, hasConversation, patchProjectInBuffer,
+  patchProjectInMetadata, projectOfConversation, projectOfMetadata, roundTrips, setProjectInSummary,
 } from './agy-summary-proto.js'
 
 const require = createRequire(import.meta.url)
@@ -751,56 +751,57 @@ class AgyConnection {
    * short retries are enough; after that the conversation simply keeps the
    * default project, which is what happened before this existed.
    */
-  #assignProjectWhenStored(sessionId, cwd) {
+  #assignProjectWhenStored(sessionId, cwd, options = {}) {
     const projectId = ensureProjectFor(this.config, cwd)
     if (projectId === '') return
+    const forcePush = options?.forcePush === true
     /*
-     * Keep after it until the fact is durable.
+     * Keep after it until ALL durable stores agree AND the live hub has the
+     * latest summary.
      *
-     * Three separate things can undo a single write:
-     *   - the summary row may not exist yet (`session/new` returns first);
-     *   - `agy` rewrites the row when a turn settles;
-     *   - the protobuf stores are appended per reconcile, so a conversation can
-     *     appear in `jetbox` and only later in `agyhub`.
-     *
-     * The loop therefore verifies the DURABLE stores (the protobufs) rather than
-     * the SQLite cache, and keeps retrying on a widening schedule.
+     * Four things can undo or hide a single write:
+     *   - `conversations/<id>.db` (`trajectory_metadata_blob`) may not exist yet
+     *     when `session/new` returns, and loading the conversation later
+     *     re-derives the summary from that blob;
+     *   - `agy` rewrites both the conversation db and `conversation_summaries.db`
+     *     when a turn finishes and again a few seconds later when the title is
+     *     generated;
+     *   - the live Antigravity Desktop hub (`language_server --subclient_type hub`)
+     *     holds summaries in memory and never reloads `agyhub_summaries_proto.pb`
+     *     from disk while running, so it must be updated via `JetboxWriteSummary`;
+     *   - `jetbox_summaries_proto.pb` having the project id does NOT mean
+     *     `agyhub_summaries_proto.pb` has it.
      */
-    const delays = [600, 1500, 3000, 6000, 10000, 15000, 20000]
-    const attempt = (index) => {
+    const delays = [600, 1500, 3500, 7000, 12000, 20000]
+    let pushedAfterSettle = !forcePush
+    let followUpDone = !forcePush
+    const attempt = async (index) => {
       if (this.closed) return
-      const durable = this.#durableProjectOf(sessionId)
-      if (durable === projectId) {
+      const metaProj = conversationMetadataProjectOf(this.config, sessionId)
+      const hubProj = hubProjectOf(this.config, sessionId)
+      const allAligned = metaProj === projectId && hubProj === projectId
+      if (allAligned && pushedAfterSettle && followUpDone) {
         markSessionsStale()
         return
       }
-      assignProject(this.config, sessionId, projectId)
+      try {
+        const ok = await assignProject(this.config, sessionId, projectId)
+        if (ok) {
+          if (!pushedAfterSettle) {
+            pushedAfterSettle = true
+          } else if (!followUpDone && index >= 2) {
+            // One follow-up push ~4s after settle catches async title generation.
+            followUpDone = true
+          }
+        }
+      } catch {
+        // Retry on the next tick.
+      }
       if (index >= delays.length) return
-      const timer = setTimeout(() => attempt(index + 1), delays[index])
+      const timer = setTimeout(() => { void attempt(index + 1) }, delays[index])
       timer.unref?.()
     }
-    attempt(0)
-  }
-
-  /**
-   * The project id recorded in the protobuf stores, or '' when the conversation
-   * is not in them yet. `agyhub` is the authoritative one; `jetbox` mirrors it.
-   */
-  #durableProjectOf(sessionId) {
-    const geminiDir = this.config?.geminiDir?.trim() || join(homedir(), '.gemini')
-    const appData = this.config?.appDataDir?.trim() || 'antigravity'
-    const dir = join(geminiDir, appData)
-    for (const name of ['agyhub_summaries_proto.pb', 'jetbox_summaries_proto.pb']) {
-      const file = join(dir, name)
-      if (!existsSync(file)) continue
-      try {
-        const found = projectOfConversation(readFileSync(file), sessionId)
-        if (found !== '') return found
-      } catch {
-        // Try the next store.
-      }
-    }
-    return ''
+    void attempt(0)
   }
 
   #ingest(chunk) {
@@ -1148,13 +1149,15 @@ class AgyConnection {
         text: this.lastAssistantText ? this.lastAssistantText.slice(0, 160) : '',
       })
       /*
-       * File the conversation AFTER the turn settles.
+       * File and push the conversation AFTER the turn settles.
        *
-       * `agy` rewrites the summary row when a turn completes, which puts
-       * `project_id` back to `default-cli-project`. Writing before the turn ends
-       * is therefore silently undone — the assignment has to be the last word.
+       * `agy` rewrites both the conversation db and the summary row when a turn
+       * completes (putting `project_id` back to `default-cli-project`), and then
+       * updates the summary again a few seconds later with the generated title.
+       * `forcePush` guarantees the live desktop hub receives the settled state
+       * and title even when the project id already matched.
        */
-      this.#assignProjectWhenStored(sessionId, this.lastCwd)
+      this.#assignProjectWhenStored(sessionId, this.lastCwd, { forcePush: true })
     }
   }
 
@@ -1681,6 +1684,19 @@ function folderUriOf(cwd) {
   return 'file://' + slash
 }
 
+/** Normalize a folder URI for case- and percent-encoding-tolerant comparison. */
+function normalizeFolderUriKey(raw) {
+  if (typeof raw !== 'string' || raw.trim() === '') return ''
+  let decoded = raw.trim()
+  try {
+    decoded = decodeURIComponent(decoded)
+  } catch {
+    // Keep the raw form if malformed percent-escapes exist.
+  }
+  decoded = decoded.replace(/\/+$/, '')
+  return process.platform === 'win32' ? decoded.toLowerCase() : decoded
+}
+
 /**
  * Find or create the project that owns `cwd`.
  *
@@ -1691,6 +1707,7 @@ function folderUriOf(cwd) {
 function ensureProjectFor(config, cwd) {
   const uri = folderUriOf(cwd)
   if (uri === '') return ''
+  const uriKey = normalizeFolderUriKey(uri)
   /*
    * Scratch directories are not projects.
    *
@@ -1717,7 +1734,7 @@ function ensureProjectFor(config, cwd) {
         if (!Array.isArray(resources)) continue
         for (const resource of resources) {
           const candidate = resource?.folderUri ?? resource?.gitFolder?.folderUri
-          if (typeof candidate === 'string' && candidate === uri) {
+          if (typeof candidate === 'string' && normalizeFolderUriKey(candidate) === uriKey) {
             return typeof parsed.id === 'string' && parsed.id !== '' ? parsed.id : name.replace(/\.json$/, '')
           }
         }
@@ -1743,67 +1760,276 @@ function ensureProjectFor(config, cwd) {
   }
 }
 
-/**
- * Point one stored conversation at `projectId`.
- *
- * Two places hold this fact, and both must change:
- *
- *   - `agyhub_summaries_proto.pb` / `jetbox_summaries_proto.pb` — the durable
- *     protobuf store the agent reconciles from at startup;
- *   - `conversation_summaries.db` — a derived SQLite cache rebuilt from those
- *     files.
- *
- * Editing only the database looked like it worked and then silently reverted on
- * the next reconcile, which is exactly the bug this had before. The protobuf is
- * written first so a crash in between cannot leave the cache disagreeing with
- * its source.
- */
-function assignProject(config, sessionId, projectId) {
-  if (typeof sessionId !== 'string' || sessionId === '' || projectId === '') return false
+/** True when a local PID still exists. */
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
+  }
+}
+
+/** Resolve the Antigravity data directory (`~/.gemini/antigravity` by default). */
+function antigravityDataDir(config) {
   const geminiDir = config?.geminiDir?.trim() || join(homedir(), '.gemini')
   const appData = config?.appDataDir?.trim() || 'antigravity'
-  const dir = join(geminiDir, appData)
-  let wroteProto = false
-  for (const name of ['agyhub_summaries_proto.pb', 'jetbox_summaries_proto.pb']) {
-    const file = join(dir, name)
-    if (!existsSync(file)) continue
-    try {
-      const buffer = readFileSync(file)
-      const patched = patchProjectInBuffer(buffer, sessionId, projectId)
-      if (patched !== null && !patched.equals(buffer)) {
-        const temp = `${file}.tmp`
-        writeFileSync(temp, patched)
-        renameSync(temp, file)
-        wroteProto = true
+  return join(geminiDir, appData)
+}
+
+/**
+ * Discover currently running Antigravity Desktop hub daemons (`language_server --subclient_type hub`).
+ *
+ * Each launch writes `~/.gemini/antigravity/daemon/hub_<port>.json` with its
+ * PID, local HTTP port, and CSRF token. Stale files from exited launches stay
+ * behind, so every candidate is checked against `isPidAlive(pid)`.
+ */
+function findLiveHubDaemons(config) {
+  const daemonDir = join(antigravityDataDir(config), 'daemon')
+  if (!existsSync(daemonDir)) return []
+  const live = []
+  try {
+    for (const name of readdirSync(daemonDir)) {
+      if (!name.startsWith('hub_') || !name.endsWith('.json')) continue
+      const full = join(daemonDir, name)
+      try {
+        const parsed = JSON.parse(readFileSync(full, 'utf8'))
+        const pid = Number(parsed?.pid)
+        const httpPort = Number(parsed?.httpPort)
+        const csrfToken = typeof parsed?.csrfToken === 'string' ? parsed.csrfToken : ''
+        if (!isPidAlive(pid) || !Number.isInteger(httpPort) || httpPort <= 0 || csrfToken === '') continue
+        const mtimeMs = statSync(full).mtimeMs
+        live.push({ pid, httpPort, csrfToken, mtimeMs })
+      } catch {
+        // Ignore unreadable or half-written daemon files.
       }
+    }
+  } catch {
+    return []
+  }
+  live.sort((a, b) => b.mtimeMs - a.mtimeMs)
+  return live
+}
+
+/**
+ * Push a patched `CascadeTrajectorySummary` directly into the live Antigravity
+ * Desktop hub via `LanguageServerService/JetboxWriteSummary`.
+ *
+ * While Antigravity Desktop is running, `language_server --subclient_type hub`
+ * holds all summaries in memory, streams them to the sidebar over
+ * `JetboxSubscribeToSummaries`, and writes `agyhub_summaries_proto.pb` itself.
+ * Calling this RPC updates the sidebar immediately (no restart needed) and
+ * persists the entry through the hub so it is never overwritten on flush.
+ */
+async function pushSummaryToLiveHub(config, sessionId, summaryBuffer) {
+  const daemons = findLiveHubDaemons(config)
+  if (daemons.length === 0) return { live: false, pushed: 0 }
+  const payload = buildJetboxWriteSummaryRequest(sessionId, summaryBuffer)
+  let pushed = 0
+  for (const daemon of daemons) {
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${daemon.httpPort}/exa.language_server_pb.LanguageServerService/JetboxWriteSummary`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/proto',
+            'connect-protocol-version': '1',
+            'x-codeium-csrf-token': daemon.csrfToken,
+          },
+          body: payload,
+          signal: AbortSignal.timeout(2500),
+        },
+      )
+      if (response.ok) pushed += 1
     } catch {
-      // A store we cannot rewrite is left untouched; the cache below may still
-      // carry the change for this session.
+      // A daemon that is shutting down or refusing connections falls back to disk.
     }
   }
+  return { live: true, pushed }
+}
+
+/**
+ * Read the `project_id` stored inside `conversations/<id>.db`'s
+ * `trajectory_metadata_blob`, which is the true source of truth when
+ * Antigravity loads a conversation.
+ */
+function conversationMetadataProjectOf(config, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return ''
+  const convDbPath = join(antigravityDataDir(config), 'conversations', `${sessionId}.db`)
+  if (!existsSync(convDbPath)) return ''
   try {
-    const file = join(dir, 'conversation_summaries.db')
-    if (!existsSync(file)) return wroteProto
     const { DatabaseSync } = require('node:sqlite')
-    const db = new DatabaseSync(file)
+    const db = new DatabaseSync(convDbPath, { readOnly: true })
     try {
-      const info = db.prepare('UPDATE conversation_summaries SET project_id = ? WHERE conversation_id = ?')
-        .run(projectId, sessionId)
-      return wroteProto || Number(info?.changes ?? 0) > 0
+      db.exec('PRAGMA busy_timeout = 1000')
+      const row = db.prepare("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").get()
+      if (!row || !row.data) return ''
+      return projectOfMetadata(Buffer.from(row.data))
     } finally {
       db.close()
     }
   } catch {
-    return wroteProto
-  } finally {
-    /*
-     * Bookkeeping, in the order that matters:
-     *   1. make the conversation exist in the store the desktop app reads;
-     *   2. set its project id there and in the cache;
-     *   3. nudge the app's render cache.
-     */
-    ensureConversationInHub(config, sessionId)
-    mirrorProjectToCache(config, sessionId, projectId)
+    return ''
+  }
+}
+
+/**
+ * Patch `trajectory_metadata_blob.data` (`field 18 = project_id`) inside
+ * `conversations/<id>.db`.
+ *
+ * Loading a conversation in Antigravity Desktop re-derives its summary from
+ * this blob; if `field 18` still says `default-cli-project`, opening the
+ * conversation reverts both the live hub and `conversation_summaries.db`.
+ */
+function patchConversationMetadataDb(config, sessionId, projectId) {
+  const convDbPath = join(antigravityDataDir(config), 'conversations', `${sessionId}.db`)
+  if (!existsSync(convDbPath)) return { exists: false, ok: false }
+  try {
+    const { DatabaseSync } = require('node:sqlite')
+    const db = new DatabaseSync(convDbPath)
+    try {
+      db.exec('PRAGMA busy_timeout = 1500')
+      const row = db.prepare("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").get()
+      if (!row || !row.data) return { exists: true, ok: false }
+      const raw = Buffer.from(row.data)
+      if (projectOfMetadata(raw) === projectId) return { exists: true, ok: true }
+      const patched = patchProjectInMetadata(raw, projectId)
+      if (patched === null) return { exists: true, ok: false }
+      db.prepare("UPDATE trajectory_metadata_blob SET data = ? WHERE id = 'main'").run(patched)
+      return { exists: true, ok: true }
+    } finally {
+      db.close()
+    }
+  } catch {
+    return { exists: true, ok: false }
+  }
+}
+
+/** Read the effective `project_id` of `sessionId` from `agyhub_summaries_proto.pb`. */
+function hubProjectOf(config, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return ''
+  const hubFile = join(antigravityDataDir(config), 'agyhub_summaries_proto.pb')
+  if (!existsSync(hubFile)) return ''
+  try {
+    return projectOfConversation(readFileSync(hubFile), sessionId)
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Point one stored conversation at `projectId` across every layer Antigravity reads:
+ *
+ *   1. `conversations/<id>.db` (`trajectory_metadata_blob`) — true source of
+ *      truth; loading the conversation re-derives the summary from here;
+ *   2. `conversation_summaries.db` (both `project_id` AND `raw_summary`) —
+ *      SQLite cache used by `dsh2agy` and `agy`;
+ *   3. the live Antigravity Desktop hub (`JetboxWriteSummary` RPC) when
+ *      running, which updates the sidebar immediately and persists to
+ *      `agyhub_summaries_proto.pb`; or `agyhub_summaries_proto.pb` on disk
+ *      directly when the desktop app is closed;
+ *   4. `jetbox_summaries_proto.pb` and `cache/conversation_metadata.json`.
+ */
+async function assignProject(config, sessionId, projectId) {
+  if (typeof sessionId !== 'string' || sessionId === '' || projectId === '') return false
+  const dir = antigravityDataDir(config)
+
+  // Step 1: Patch the conversation's own trajectory_metadata_blob first.
+  // Require the conversation db to exist so ghost/deleted rows are never pushed.
+  const metaResult = patchConversationMetadataDb(config, sessionId, projectId)
+  if (!metaResult.exists) return false
+
+  // Step 2: Patch BOTH project_id AND raw_summary in conversation_summaries.db.
+  let patchedSummary = null
+  const sumDbPath = join(dir, 'conversation_summaries.db')
+  if (existsSync(sumDbPath)) {
+    try {
+      const { DatabaseSync } = require('node:sqlite')
+      const db = new DatabaseSync(sumDbPath)
+      try {
+        db.exec('PRAGMA busy_timeout = 1500')
+        const row = db.prepare('SELECT raw_summary FROM conversation_summaries WHERE conversation_id = ?').get(sessionId)
+        if (row && row.raw_summary) {
+          const raw = Buffer.from(row.raw_summary)
+          const next = setProjectInSummary(raw, projectId)
+          if (next !== null) {
+            patchedSummary = next
+            db.prepare('UPDATE conversation_summaries SET project_id = ?, raw_summary = ? WHERE conversation_id = ?')
+              .run(projectId, next, sessionId)
+          }
+        }
+      } finally {
+        db.close()
+      }
+    } catch {
+      // Fall through: if SQLite is briefly busy, the caller's retry schedule retries.
+    }
+  }
+
+  // Step 3: Push to the live Antigravity Desktop hub (updates sidebar live +
+  // persists to agyhub_summaries_proto.pb), or patch/append agyhub on disk when
+  // the desktop app is not running.
+  let updatedHub = false
+  if (patchedSummary !== null) {
+    const liveHub = await pushSummaryToLiveHub(config, sessionId, patchedSummary)
+    if (liveHub.pushed > 0) {
+      updatedHub = true
+    } else if (!liveHub.live) {
+      updatedHub = writeSummaryToProtoFile(join(dir, 'agyhub_summaries_proto.pb'), sessionId, projectId, patchedSummary)
+    }
+  }
+
+  // Step 4: Keep jetbox_summaries_proto.pb aligned when present.
+  const jetboxFile = join(dir, 'jetbox_summaries_proto.pb')
+  if (existsSync(jetboxFile)) {
+    try {
+      const buffer = readFileSync(jetboxFile)
+      if (hasConversation(buffer, sessionId)) {
+        const patched = patchProjectInBuffer(buffer, sessionId, projectId)
+        if (patched !== null && !patched.equals(buffer)) {
+          const temp = `${jetboxFile}.tmp`
+          writeFileSync(temp, patched)
+          renameSync(temp, jetboxFile)
+        }
+      }
+    } catch {
+      // Best effort.
+    }
+  }
+
+  // Step 5: Best-effort nudge to the desktop render cache.
+  mirrorProjectToCache(config, sessionId, projectId)
+
+  return updatedHub || metaResult.ok
+}
+
+/**
+ * Offline fallback: patch or append `sessionId` inside a `*_summaries_proto.pb`
+ * file when the live Antigravity Desktop hub is not running.
+ */
+function writeSummaryToProtoFile(file, sessionId, projectId, patchedSummary) {
+  if (!existsSync(file) || patchedSummary === null) return false
+  try {
+    const buffer = readFileSync(file)
+    if (!roundTrips(buffer)) return false
+    let next
+    if (hasConversation(buffer, sessionId)) {
+      next = patchProjectInBuffer(buffer, sessionId, projectId)
+      if (next === null) return false
+      if (next.equals(buffer)) return true
+    } else {
+      if (!roundTrips(patchedSummary)) return false
+      next = appendEntry(buffer, buildEntry(sessionId, patchedSummary))
+      if (!roundTrips(next)) return false
+    }
+    const temp = `${file}.tmp`
+    writeFileSync(temp, next)
+    renameSync(temp, file)
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -1819,9 +2045,7 @@ function assignProject(config, sessionId, projectId) {
 function mirrorProjectToCache(config, sessionId, projectId) {
   if (typeof sessionId !== 'string' || sessionId === '' || projectId === '') return false
   try {
-    const geminiDir = config?.geminiDir?.trim() || join(homedir(), '.gemini')
-    const appData = config?.appDataDir?.trim() || 'antigravity'
-    const file = join(geminiDir, appData, 'cache', 'conversation_metadata.json')
+    const file = join(antigravityDataDir(config), 'cache', 'conversation_metadata.json')
     if (!existsSync(file)) return false
     const parsed = JSON.parse(readFileSync(file, 'utf8'))
     const entries = parsed?.conversations ?? parsed
@@ -1843,100 +2067,65 @@ function mirrorProjectToCache(config, sessionId, projectId) {
 }
 
 /**
- * Make sure a conversation exists in `agyhub_summaries_proto.pb`.
+ * Re-file conversations that still sit in `default-cli-project` in ANY layer
+ * (SQLite, `conversations/<id>.db`, or `agyhub_summaries_proto.pb`).
  *
- * This file is what the desktop app reads at startup: its log records one
- * reconciliation per launch, and the record count matches this store exactly.
- * A conversation missing here is invisible to the app no matter what the SQLite
- * cache says, so a new one is appended from its own `raw_summary`.
+ * Only conversations with an existing `conversations/<id>.db` file are touched,
+ * so deleted or ghost rows are never resurrected into Antigravity Desktop.
  */
-function ensureConversationInHub(config, sessionId) {
-  if (typeof sessionId !== 'string' || sessionId === '') return false
-  const geminiDir = config?.geminiDir?.trim() || join(homedir(), '.gemini')
-  const appData = config?.appDataDir?.trim() || 'antigravity'
-  const dir = join(geminiDir, appData)
-  const hub = join(dir, 'agyhub_summaries_proto.pb')
-  if (!existsSync(hub)) return false
-  try {
-    const buffer = readFileSync(hub)
-    if (!roundTrips(buffer)) return false
-    if (hasConversation(buffer, sessionId)) return true
-    // The summary comes from the agent's own row, so the shape is never invented.
-    const { DatabaseSync } = require('node:sqlite')
-    const dbPath = join(dir, 'conversation_summaries.db')
-    if (!existsSync(dbPath)) return false
-    const db = new DatabaseSync(dbPath, { readOnly: true })
-    let row
-    try {
-      row = db.prepare('SELECT raw_summary FROM conversation_summaries WHERE conversation_id = ?').get(sessionId)
-    } finally {
-      db.close()
-    }
-    if (!row || !row.raw_summary) return false
-    const summary = Buffer.from(row.raw_summary)
-    if (!roundTrips(summary)) return false
-    const next = appendEntry(buffer, buildEntry(sessionId, summary))
-    if (!roundTrips(next)) return false
-    const temp = `${hub}.tmp`
-    writeFileSync(temp, next)
-    renameSync(temp, hub)
-    return true
-  } catch {
-    return false
-  }
-}
-
-/**
- * Re-file every conversation that still sits in the default project.
- *
- * Conversations created before the per-folder assignment existed are all under
- * `default-cli-project`, which is why the desktop app shows them under "CLI
- * Project" instead of their folders. This walks them once and points each at the
- * project its own `workspace_uris` names, creating projects as needed. It only
- * touches rows whose recorded workspace resolves to a real folder.
- */
-function backfillProjects(config) {
-  const geminiDir = config?.geminiDir?.trim() || join(homedir(), '.gemini')
-  const appData = config?.appDataDir?.trim() || 'antigravity'
-  const file = join(geminiDir, appData, 'conversation_summaries.db')
+async function backfillProjects(config) {
+  const dir = antigravityDataDir(config)
+  const file = join(dir, 'conversation_summaries.db')
   if (!existsSync(file)) return { moved: 0, created: 0 }
+  const convDir = join(dir, 'conversations')
+  const hubFile = join(dir, 'agyhub_summaries_proto.pb')
+  const hubBuf = existsSync(hubFile) ? (() => { try { return readFileSync(hubFile) } catch { return null } })() : null
   let moved = 0
+  const seen = new Map()
+  let rows = []
   try {
     const { DatabaseSync } = require('node:sqlite')
-    // Read-only: the writes go through `assignProject`, which owns both stores.
     const db = new DatabaseSync(file, { readOnly: true })
     try {
-      const rows = db.prepare(
-        "SELECT conversation_id, workspace_uris FROM conversation_summaries"
-        + " WHERE project_id IS NULL OR project_id = '' OR project_id = 'default-cli-project'",
+      db.exec('PRAGMA busy_timeout = 1000')
+      rows = db.prepare(
+        'SELECT conversation_id, project_id, workspace_uris FROM conversation_summaries'
+        + ' ORDER BY last_modified_time DESC',
       ).all()
-      const seen = new Map()
-      for (const row of rows) {
-        const raw = row.workspace_uris instanceof Uint8Array
-          ? Buffer.from(row.workspace_uris).toString('utf8')
-          : String(row.workspace_uris ?? '')
-        const cwd = workspaceCwdFromUris(raw)
-        if (cwd === '') continue
-        let projectId = seen.get(cwd)
-        if (projectId === undefined) {
-          projectId = ensureProjectFor(config, cwd)
-          seen.set(cwd, projectId)
-        }
-        if (projectId === '') continue
-        /*
-         * Go through `assignProject` so the protobuf store is updated too.
-         * Updating only the cache row here is what made the first attempt look
-         * successful and then vanish on the agent's next reconcile.
-         */
-        if (assignProject(config, row.conversation_id, projectId)) moved += 1
-      }
-      return { moved, created: seen.size }
     } finally {
       db.close()
     }
   } catch {
-    return { moved, created: 0 }
+    return { moved: 0, created: 0 }
   }
+
+  for (const row of rows) {
+    const id = typeof row.conversation_id === 'string' ? row.conversation_id : ''
+    if (id === '' || !existsSync(join(convDir, `${id}.db`))) continue
+    const sqlProj = typeof row.project_id === 'string' ? row.project_id : ''
+    if (sqlProj === 'outside-of-project') continue
+
+    let targetProjectId = sqlProj
+    if (targetProjectId === '' || targetProjectId === 'default-cli-project') {
+      const raw = row.workspace_uris instanceof Uint8Array
+        ? Buffer.from(row.workspace_uris).toString('utf8')
+        : String(row.workspace_uris ?? '')
+      const cwd = workspaceCwdFromUris(raw)
+      if (cwd === '') continue
+      targetProjectId = seen.get(cwd)
+      if (targetProjectId === undefined) {
+        targetProjectId = ensureProjectFor(config, cwd)
+        seen.set(cwd, targetProjectId)
+      }
+    }
+    if (targetProjectId === '') continue
+
+    const metaProj = conversationMetadataProjectOf(config, id)
+    const hubProj = hubBuf !== null ? projectOfConversation(hubBuf, id) : ''
+    if (sqlProj === targetProjectId && metaProj === targetProjectId && hubProj === targetProjectId) continue
+    if (await assignProject(config, id, targetProjectId)) moved += 1
+  }
+  return { moved, created: seen.size }
 }
 
 /** Normalize a SQLite or ISO timestamp string into an ISO-8601 string when valid. */
@@ -2587,15 +2776,14 @@ export function apply(ctx, config = {}) {
    * cosmetic: the conversations still exist, they just keep the default project.
    */
   setTimeout(() => {
-    try {
-      const result = backfillProjects(settings)
+    void backfillProjects(settings).then((result) => {
       if (result.moved > 0) {
         markSessionsStale()
         console.log(`[dsh2agy] filed ${result.moved} conversation(s) under ${result.created} project(s)`)
       }
-    } catch {
+    }).catch(() => {
       // Bookkeeping only; never surface this to the panel.
-    }
+    })
   }, 2500)
 
   /* The last client build that announced itself, for diagnosing stale modules. */

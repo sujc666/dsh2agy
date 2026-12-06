@@ -100,12 +100,67 @@ export function roundTrips(buffer) {
 }
 
 /**
- * Rewrite the project id of one conversation.
+ * Read the project id directly from a `TrajectoryMetadata` protobuf blob.
  *
- * Layout: each entry is `{ field 1 = conversation id, field 2 = summary }`, and
- * the summary carries `field 17 → field 18 = project id`.
+ * `conversations/<id>.db` stores this exact message in
+ * `trajectory_metadata_blob.data` (and `CascadeTrajectorySummary` embeds it at
+ * `field 17`). When repeated, protobuf uses last-value-wins.
+ */
+export function projectOfMetadata(buffer) {
+  let found = ''
+  for (const field of parseMessage(buffer, 0, buffer.length)) {
+    if (field.field === 18 && field.wire === 2) found = field.slice.toString('utf8')
+  }
+  return found
+}
+
+/**
+ * Rewrite or insert `field 18` (`project_id`) in a `TrajectoryMetadata` blob.
  *
- * Returns `true` when the file now holds the wanted value.
+ * Returns `null` if the input does not round-trip cleanly.
+ */
+export function patchProjectInMetadata(buffer, projectId) {
+  if (!roundTrips(buffer)) return null
+  const fields = parseMessage(buffer, 0, buffer.length)
+  const existing = fields.filter((f) => f.field === 18 && f.wire === 2)
+  let changed = false
+  if (existing.length > 0) {
+    for (const p of existing) {
+      if (p.slice.toString('utf8') === projectId) continue
+      p.slice = Buffer.from(projectId, 'utf8')
+      changed = true
+    }
+  } else {
+    fields.push({ field: 18, wire: 2, slice: Buffer.from(projectId, 'utf8') })
+    changed = true
+  }
+  return changed ? encodeMessage(fields) : Buffer.from(buffer)
+}
+
+/**
+ * Read the project id inside a standalone `CascadeTrajectorySummary` blob.
+ *
+ * `field 17` is the embedded `TrajectoryMetadata`, whose `field 18` is the
+ * project id. Last occurrence wins per protobuf wire semantics.
+ */
+export function projectOfSummary(summary) {
+  let found = ''
+  for (const f17 of parseMessage(summary, 0, summary.length)) {
+    if (f17.field !== 17 || f17.wire !== 2) continue
+    const pid = projectOfMetadata(f17.slice)
+    if (pid !== '') found = pid
+  }
+  return found
+}
+
+/**
+ * Rewrite the project id of one conversation inside a summary store buffer.
+ *
+ * Layout: each map entry is `{ field 1 = conversation id, field 2 = summary }`,
+ * and the summary carries `field 17 → field 18 = project id`.
+ *
+ * Stores like `agyhub_summaries_proto.pb` are append-only, so the same
+ * conversation id may appear more than once; every occurrence is updated.
  */
 export function patchProjectInBuffer(buffer, conversationId, projectId) {
   if (!roundTrips(buffer)) return null
@@ -118,24 +173,24 @@ export function patchProjectInBuffer(buffer, conversationId, projectId) {
     if (!idField || idField.slice.toString('utf8') !== conversationId) continue
     const body = inner.find((f) => f.field === 2 && f.wire === 2)
     if (!body) continue
-    const bodyInner = parseMessage(body.slice, 0, body.slice.length)
-    for (const f17 of bodyInner.filter((f) => f.field === 17 && f.wire === 2)) {
-      const inner17 = parseMessage(f17.slice, 0, f17.slice.length)
-      for (const p of inner17.filter((f) => f.field === 18 && f.wire === 2)) {
-        if (p.slice.toString('utf8') === projectId) continue
-        p.slice = Buffer.from(projectId, 'utf8')
-        changed = true
-      }
-      f17.slice = encodeMessage(inner17)
-    }
-    body.slice = encodeMessage(bodyInner)
+    const nextBody = setProjectInSummary(body.slice, projectId)
+    if (nextBody === null || nextBody.equals(body.slice)) continue
+    body.slice = nextBody
     entry.slice = encodeMessage(inner)
+    changed = true
   }
   return changed ? encodeMessage(entries) : Buffer.from(buffer)
 }
 
-/** Read the project id stored for one conversation. */
+/**
+ * Read the effective project id stored for one conversation.
+ *
+ * `agyhub_summaries_proto.pb` is appended whenever the hub writes a summary,
+ * so the same conversation id can appear multiple times; in protobuf map wire
+ * format the LAST entry wins.
+ */
 export function projectOfConversation(buffer, conversationId) {
+  let found = ''
   for (const entry of parseMessage(buffer, 0, buffer.length)) {
     if (entry.wire !== 2) continue
     const inner = parseMessage(entry.slice, 0, entry.slice.length)
@@ -143,12 +198,10 @@ export function projectOfConversation(buffer, conversationId) {
     if (!idField || idField.slice.toString('utf8') !== conversationId) continue
     const body = inner.find((f) => f.field === 2 && f.wire === 2)
     if (!body) continue
-    for (const f17 of parseMessage(body.slice, 0, body.slice.length).filter((f) => f.field === 17 && f.wire === 2)) {
-      const p = parseMessage(f17.slice, 0, f17.slice.length).find((f) => f.field === 18 && f.wire === 2)
-      if (p) return p.slice.toString('utf8')
-    }
+    const pid = projectOfSummary(body.slice)
+    if (pid !== '') found = pid
   }
-  return ''
+  return found
 }
 
 /** True when the store already lists this conversation. */
@@ -163,25 +216,44 @@ export function hasConversation(buffer, conversationId) {
 }
 
 /**
- * Rewrite the project id inside a standalone summary blob.
+ * Rewrite or insert the project id inside a standalone summary blob.
  *
- * `conversation_summaries.raw_summary` holds exactly the payload that lives at
- * `field 2` of a store entry, so it can be repaired before being wrapped.
+ * `conversation_summaries.raw_summary` holds exactly the `CascadeTrajectorySummary`
+ * payload that lives at `field 2` of both store entries and
+ * `JetboxWriteSummaryRequest`.
  */
 export function setProjectInSummary(summary, projectId) {
   if (!roundTrips(summary)) return null
   const fields = parseMessage(summary, 0, summary.length)
+  const f17s = fields.filter((f) => f.field === 17 && f.wire === 2)
   let touched = false
-  for (const f17 of fields.filter((f) => f.field === 17 && f.wire === 2)) {
-    const inner = parseMessage(f17.slice, 0, f17.slice.length)
-    for (const p of inner.filter((f) => f.field === 18 && f.wire === 2)) {
-      if (p.slice.toString('utf8') === projectId) continue
-      p.slice = Buffer.from(projectId, 'utf8')
-      touched = true
+  if (f17s.length > 0) {
+    for (const f17 of f17s) {
+      const next17 = patchProjectInMetadata(f17.slice, projectId)
+      if (next17 === null) return null
+      if (!next17.equals(f17.slice)) {
+        f17.slice = next17
+        touched = true
+      }
     }
-    f17.slice = encodeMessage(inner)
+  } else {
+    const meta = encodeMessage([{ field: 18, wire: 2, slice: Buffer.from(projectId, 'utf8') }])
+    fields.push({ field: 17, wire: 2, slice: meta })
+    touched = true
   }
   return touched ? encodeMessage(fields) : Buffer.from(summary)
+}
+
+/**
+ * Build a `JetboxWriteSummaryRequest` payload (`field 1 = cascade_id`,
+ * `field 2 = summary`) for `LanguageServerService/JetboxWriteSummary`.
+ */
+export function buildJetboxWriteSummaryRequest(conversationId, summary) {
+  const idBytes = Buffer.from(conversationId, 'utf8')
+  return Buffer.concat([
+    writeVarint((1n << 3n) | 2n), writeVarint(BigInt(idBytes.length)), idBytes,
+    writeVarint((2n << 3n) | 2n), writeVarint(BigInt(summary.length)), summary,
+  ])
 }
 
 /**
@@ -192,11 +264,7 @@ export function setProjectInSummary(summary, projectId) {
  * fields, which the app ignores.
  */
 export function buildEntry(conversationId, summary) {
-  const idBytes = Buffer.from(conversationId, 'utf8')
-  const payload = Buffer.concat([
-    writeVarint((1n << 3n) | 2n), writeVarint(BigInt(idBytes.length)), idBytes,
-    writeVarint((2n << 3n) | 2n), writeVarint(BigInt(summary.length)), summary,
-  ])
+  const payload = buildJetboxWriteSummaryRequest(conversationId, summary)
   return Buffer.concat([writeVarint((1n << 3n) | 2n), writeVarint(BigInt(payload.length)), payload])
 }
 
