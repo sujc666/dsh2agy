@@ -17,6 +17,7 @@ import {
 import { homedir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { createRequire } from 'node:module'
+import { patchProjectInBuffer, projectOfConversation } from './agy-summary-proto.js'
 
 const require = createRequire(import.meta.url)
 
@@ -1703,27 +1704,55 @@ function ensureProjectFor(config, cwd) {
 /**
  * Point one stored conversation at `projectId`.
  *
- * The row lives in the same SQLite store the plugin already reads read-only, so
- * this opens it writable for the duration of one UPDATE.
+ * Two places hold this fact, and both must change:
+ *
+ *   - `agyhub_summaries_proto.pb` / `jetbox_summaries_proto.pb` — the durable
+ *     protobuf store the agent reconciles from at startup;
+ *   - `conversation_summaries.db` — a derived SQLite cache rebuilt from those
+ *     files.
+ *
+ * Editing only the database looked like it worked and then silently reverted on
+ * the next reconcile, which is exactly the bug this had before. The protobuf is
+ * written first so a crash in between cannot leave the cache disagreeing with
+ * its source.
  */
 function assignProject(config, sessionId, projectId) {
   if (typeof sessionId !== 'string' || sessionId === '' || projectId === '') return false
+  const geminiDir = config?.geminiDir?.trim() || join(homedir(), '.gemini')
+  const appData = config?.appDataDir?.trim() || 'antigravity'
+  const dir = join(geminiDir, appData)
+  let wroteProto = false
+  for (const name of ['agyhub_summaries_proto.pb', 'jetbox_summaries_proto.pb']) {
+    const file = join(dir, name)
+    if (!existsSync(file)) continue
+    try {
+      const buffer = readFileSync(file)
+      const patched = patchProjectInBuffer(buffer, sessionId, projectId)
+      if (patched !== null && !patched.equals(buffer)) {
+        const temp = `${file}.tmp`
+        writeFileSync(temp, patched)
+        renameSync(temp, file)
+        wroteProto = true
+      }
+    } catch {
+      // A store we cannot rewrite is left untouched; the cache below may still
+      // carry the change for this session.
+    }
+  }
   try {
-    const geminiDir = config?.geminiDir?.trim() || join(homedir(), '.gemini')
-    const appData = config?.appDataDir?.trim() || 'antigravity'
-    const file = join(geminiDir, appData, 'conversation_summaries.db')
-    if (!existsSync(file)) return false
+    const file = join(dir, 'conversation_summaries.db')
+    if (!existsSync(file)) return wroteProto
     const { DatabaseSync } = require('node:sqlite')
     const db = new DatabaseSync(file)
     try {
       const info = db.prepare('UPDATE conversation_summaries SET project_id = ? WHERE conversation_id = ?')
         .run(projectId, sessionId)
-      return Number(info?.changes ?? 0) > 0
+      return wroteProto || Number(info?.changes ?? 0) > 0
     } finally {
       db.close()
     }
   } catch {
-    return false
+    return wroteProto
   }
 }
 
@@ -1734,10 +1763,25 @@ function assignProject(config, sessionId, projectId) {
  */
 function readSessionProject(config, sessionId) {
   if (typeof sessionId !== 'string' || sessionId === '') return ''
+  const geminiDir = config?.geminiDir?.trim() || join(homedir(), '.gemini')
+  const appData = config?.appDataDir?.trim() || 'antigravity'
+  const dir = join(geminiDir, appData)
+  /*
+   * The protobuf is authoritative, so read it first: the SQLite cache can lag
+   * behind or be rebuilt from it at any time.
+   */
+  for (const name of ['agyhub_summaries_proto.pb', 'jetbox_summaries_proto.pb']) {
+    const file = join(dir, name)
+    if (!existsSync(file)) continue
+    try {
+      const found = projectOfConversation(readFileSync(file), sessionId)
+      if (found !== '') return found
+    } catch {
+      // Fall through to the cache.
+    }
+  }
   try {
-    const geminiDir = config?.geminiDir?.trim() || join(homedir(), '.gemini')
-    const appData = config?.appDataDir?.trim() || 'antigravity'
-    const file = join(geminiDir, appData, 'conversation_summaries.db')
+    const file = join(dir, 'conversation_summaries.db')
     if (!existsSync(file)) return ''
     const { DatabaseSync } = require('node:sqlite')
     const db = new DatabaseSync(file, { readOnly: true })
@@ -1769,13 +1813,13 @@ function backfillProjects(config) {
   let moved = 0
   try {
     const { DatabaseSync } = require('node:sqlite')
-    const db = new DatabaseSync(file)
+    // Read-only: the writes go through `assignProject`, which owns both stores.
+    const db = new DatabaseSync(file, { readOnly: true })
     try {
       const rows = db.prepare(
         "SELECT conversation_id, workspace_uris FROM conversation_summaries"
         + " WHERE project_id IS NULL OR project_id = '' OR project_id = 'default-cli-project'",
       ).all()
-      const update = db.prepare('UPDATE conversation_summaries SET project_id = ? WHERE conversation_id = ?')
       const seen = new Map()
       for (const row of rows) {
         const raw = row.workspace_uris instanceof Uint8Array
@@ -1789,7 +1833,12 @@ function backfillProjects(config) {
           seen.set(cwd, projectId)
         }
         if (projectId === '') continue
-        if (Number(update.run(projectId, row.conversation_id)?.changes ?? 0) > 0) moved += 1
+        /*
+         * Go through `assignProject` so the protobuf store is updated too.
+         * Updating only the cache row here is what made the first attempt look
+         * successful and then vanish on the agent's next reconcile.
+         */
+        if (assignProject(config, row.conversation_id, projectId)) moved += 1
       }
       return { moved, created: seen.size }
     } finally {
