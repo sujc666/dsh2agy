@@ -752,38 +752,52 @@ class AgyConnection {
     const projectId = ensureProjectFor(this.config, cwd)
     if (projectId === '') return
     /*
-     * Retry until the write both lands and survives.
+     * Keep after it until the fact is durable.
      *
-     * Two things race here. The row may not exist yet (the summary store flushes
-     * shortly after `session/new`), and — more importantly — `agy` rewrites the
-     * row when a turn settles, which puts `project_id` back to
-     * `default-cli-project`. A single write right after `turn-end` therefore
-     * gets overwritten. Each attempt waits, writes, then re-reads a moment later
-     * to confirm the value stuck; only a confirmed write ends the loop.
+     * Three separate things can undo a single write:
+     *   - the summary row may not exist yet (`session/new` returns first);
+     *   - `agy` rewrites the row when a turn settles;
+     *   - the protobuf stores are appended per reconcile, so a conversation can
+     *     appear in `jetbox` and only later in `agyhub`.
+     *
+     * The loop therefore verifies the DURABLE stores (the protobufs) rather than
+     * the SQLite cache, and keeps retrying on a widening schedule.
      */
-    const delays = [600, 1500, 3000, 6000, 10000, 15000]
+    const delays = [600, 1500, 3000, 6000, 10000, 15000, 20000]
     const attempt = (index) => {
       if (this.closed) return
-      if (!assignProject(this.config, sessionId, projectId)) {
-        if (index >= delays.length) return
-        const timer = setTimeout(() => attempt(index + 1), delays[index])
-        timer.unref?.()
+      const durable = this.#durableProjectOf(sessionId)
+      if (durable === projectId) {
+        markSessionsStale()
         return
       }
-      // Confirm it survived the agent's own rewrite of the row.
-      const verify = setTimeout(() => {
-        if (this.closed) return
-        const current = readSessionProject(this.config, sessionId)
-        if (current === projectId) {
-          markSessionsStale()
-          return
-        }
-        if (index >= delays.length) return
-        attempt(index + 1)
-      }, 2500)
-      verify.unref?.()
+      assignProject(this.config, sessionId, projectId)
+      if (index >= delays.length) return
+      const timer = setTimeout(() => attempt(index + 1), delays[index])
+      timer.unref?.()
     }
     attempt(0)
+  }
+
+  /**
+   * The project id recorded in the protobuf stores, or '' when the conversation
+   * is not in them yet. `agyhub` is the authoritative one; `jetbox` mirrors it.
+   */
+  #durableProjectOf(sessionId) {
+    const geminiDir = this.config?.geminiDir?.trim() || join(homedir(), '.gemini')
+    const appData = this.config?.appDataDir?.trim() || 'antigravity'
+    const dir = join(geminiDir, appData)
+    for (const name of ['agyhub_summaries_proto.pb', 'jetbox_summaries_proto.pb']) {
+      const file = join(dir, name)
+      if (!existsSync(file)) continue
+      try {
+        const found = projectOfConversation(readFileSync(file), sessionId)
+        if (found !== '') return found
+      } catch {
+        // Try the next store.
+      }
+    }
+    return ''
   }
 
   #ingest(chunk) {
@@ -1753,46 +1767,6 @@ function assignProject(config, sessionId, projectId) {
     }
   } catch {
     return wroteProto
-  }
-}
-
-/**
- * Read the `project_id` currently stored for one conversation.
- *
- * Used to confirm an assignment survived the agent's own rewrite of the row.
- */
-function readSessionProject(config, sessionId) {
-  if (typeof sessionId !== 'string' || sessionId === '') return ''
-  const geminiDir = config?.geminiDir?.trim() || join(homedir(), '.gemini')
-  const appData = config?.appDataDir?.trim() || 'antigravity'
-  const dir = join(geminiDir, appData)
-  /*
-   * The protobuf is authoritative, so read it first: the SQLite cache can lag
-   * behind or be rebuilt from it at any time.
-   */
-  for (const name of ['agyhub_summaries_proto.pb', 'jetbox_summaries_proto.pb']) {
-    const file = join(dir, name)
-    if (!existsSync(file)) continue
-    try {
-      const found = projectOfConversation(readFileSync(file), sessionId)
-      if (found !== '') return found
-    } catch {
-      // Fall through to the cache.
-    }
-  }
-  try {
-    const file = join(dir, 'conversation_summaries.db')
-    if (!existsSync(file)) return ''
-    const { DatabaseSync } = require('node:sqlite')
-    const db = new DatabaseSync(file, { readOnly: true })
-    try {
-      const row = db.prepare('SELECT project_id FROM conversation_summaries WHERE conversation_id = ?').get(sessionId)
-      return typeof row?.project_id === 'string' ? row.project_id : ''
-    } finally {
-      db.close()
-    }
-  } catch {
-    return ''
   }
 }
 
