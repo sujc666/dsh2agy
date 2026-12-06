@@ -750,7 +750,12 @@ class AgyConnection {
   #assignProjectWhenStored(sessionId, cwd) {
     const projectId = ensureProjectFor(this.config, cwd)
     if (projectId === '') return
-    const delays = [400, 1200, 2500, 5000]
+    /*
+     * A row that already belongs to the right project needs nothing, and a row
+     * that still says `default-cli-project` after the agent rewrote it is
+     * exactly what this fixes. Retries cover the flush delay without spinning.
+     */
+    const delays = [400, 1200, 2500, 5000, 9000]
     const attempt = (index) => {
       if (this.closed) return
       if (assignProject(this.config, sessionId, projectId)) {
@@ -1084,6 +1089,14 @@ class AgyConnection {
       }
       this.liveTurns.delete(sessionId)
       this.busySessionId = null
+      /*
+       * File the conversation AFTER the turn settles.
+       *
+       * `agy` rewrites the summary row when a turn completes, which puts
+       * `project_id` back to `default-cli-project`. Writing before the turn ends
+       * is therefore silently undone — the assignment has to be the last word.
+       */
+      this.#assignProjectWhenStored(sessionId, this.lastCwd)
     }
   }
 
