@@ -17,6 +17,7 @@ own tokens on your behalf.
 - **Tool calls, visible.** Each command the agent runs appears as its own row with status; consecutive calls fold into one strip.
 - **Approval before execution.** Anything the agent wants to run stops at a card with the exact command, and waits for you.
 - **Your conversations, not a new silo.** The list is the same store the Antigravity desktop app uses, grouped by workspace. Open one and its history replays.
+- **Each conversation stays in its own folder.** `agy` keeps one workspace set per process, so the plugin starts a process per workspace: a new conversation is recorded against exactly the directory you chose, never a mix of every folder you have used.
 - **Copy, time, and tokens.** Every conversation offers **Copy conversation** (Markdown, with a header carrying id, workspace, both timestamps, and context usage) and **Copy session ID**. The same facts appear in the row tooltip and, in full, in the usage popover.
 - **Per-workspace approval policy.** Each workspace header carries a shield: **每次审批** pauses on every command, **自动允许** runs them, **自动拒绝** refuses them. The policy persists and is shared by both surfaces.
 - **Works on the phone.** A companion AI-HUB extension talks to the same host over your own network.
@@ -82,6 +83,14 @@ Honest list, so nothing surprises you:
   the agent sends one.
 - **One conversation at a time.** Switching conversations rebinds the single
   `agy` child and replays history; two panels share that one binding.
+- **agy's own sidebar groups by project, not by folder.** Since 1.5.24 the
+  Antigravity app lists conversations under a *project*, and the ACP surface has
+  no parameter for choosing one (`project`, `projectId`, `_meta.antigravity.*`
+  and a global `--project` flag are all ignored; `--new-project` is not accepted
+  by `acp`). Conversations this plugin creates therefore land in agy's
+  `default-cli-project` and appear under that heading in the app. Their
+  *workspace* is still exactly the folder you picked — this plugin's own list
+  groups by folder, and always has.
 - **No image upload.** The agent advertises image input, but this plugin has no
   way to attach one.
 - **ACP is not a stable public protocol.** `agy` 1.5.23 → 1.5.24 already changed
