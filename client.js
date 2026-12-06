@@ -1012,17 +1012,7 @@ window.__ModuleLoader__.load({
       .agy-ws-custom button{flex:none;height:28px;padding:0 10px;border:0;border-radius:${T.rS};
         background:${accent};color:${T.bg};font:inherit;font-size:12px;font-weight:600;cursor:pointer;}
       .agy-ws-custom button:disabled{opacity:.4;cursor:default;}
-      /* drawer group workspace permission button & inline popover */
-      .agy-group-perm-wrap{position:relative;flex:none;display:inline-flex;align-items:center;}
-      .agy-group-perm{width:24px;height:24px;flex:none;display:inline-flex;align-items:center;
-        justify-content:center;border:0;border-radius:${T.rS};background:none;color:${T.text3};
-        cursor:pointer;opacity:0;transition:background .12s ease-out,color .12s ease-out,opacity .12s ease-out;}
-      .agy-group-row:hover .agy-group-perm,.agy-group-row:focus-within .agy-group-perm,
-      .agy-group-perm.set{opacity:1;}
-      .agy-group-perm:hover{background:${T.l2};color:${T.text};}
-      .agy-group-perm.auto{color:${T.success};}
-      .agy-group-perm.deny{color:${T.error};}
-      .agy-group-perm:focus-visible{opacity:1;outline:2px solid ${T.focus};outline-offset:1px;}
+      /* permission popover: shared by the composer pill (per conversation) */
       .agy-perm-menu{position:absolute;bottom:calc(100% + 8px);left:0;z-index:65;width:230px;padding:6px;
         border-radius:${T.rM};background:${T.bg};
         box-shadow:0 8px 28px ${tint(T.text, 20)},0 0 0 1px ${tint(T.text, 7)};
