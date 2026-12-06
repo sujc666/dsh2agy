@@ -17,7 +17,10 @@ import {
 import { homedir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { createRequire } from 'node:module'
-import { patchProjectInBuffer, projectOfConversation } from './agy-summary-proto.js'
+import {
+  appendEntry, buildEntry, hasConversation, patchProjectInBuffer, projectOfConversation,
+  roundTrips, setProjectInSummary,
+} from './agy-summary-proto.js'
 
 const require = createRequire(import.meta.url)
 
@@ -1767,6 +1770,94 @@ function assignProject(config, sessionId, projectId) {
     }
   } catch {
     return wroteProto
+  } finally {
+    /*
+     * Bookkeeping, in the order that matters:
+     *   1. make the conversation exist in the store the desktop app reads;
+     *   2. set its project id there and in the cache;
+     *   3. nudge the app's render cache.
+     */
+    ensureConversationInHub(config, sessionId)
+    mirrorProjectToCache(config, sessionId, projectId)
+  }
+}
+
+/**
+ * Mirror one conversation's project id into the desktop app's render cache.
+ *
+ * `cache/conversation_metadata.json` is what the sidebar draws from. The app
+ * rewrites it on its own schedule, so this is a best-effort nudge rather than a
+ * source of truth: a stale entry makes the conversation appear under the old
+ * heading until the app refreshes, and the app refreshes from the durable store
+ * this module already updated.
+ */
+function mirrorProjectToCache(config, sessionId, projectId) {
+  if (typeof sessionId !== 'string' || sessionId === '' || projectId === '') return false
+  try {
+    const geminiDir = config?.geminiDir?.trim() || join(homedir(), '.gemini')
+    const appData = config?.appDataDir?.trim() || 'antigravity'
+    const file = join(geminiDir, appData, 'cache', 'conversation_metadata.json')
+    if (!existsSync(file)) return false
+    const parsed = JSON.parse(readFileSync(file, 'utf8'))
+    const entries = parsed?.conversations ?? parsed
+    if (entries === null || typeof entries !== 'object') return false
+    const entry = Array.isArray(entries)
+      ? entries.find((e) => e && (e.id === sessionId || e.summary?.ID === sessionId))
+      : entries[sessionId]
+    if (!entry || !entry.summary) return false
+    if (entry.summary.ProjectID === projectId) return false
+    entry.summary.ProjectID = projectId
+    const temp = `${file}.tmp`
+    writeFileSync(temp, JSON.stringify(parsed), 'utf8')
+    renameSync(temp, file)
+    return true
+  } catch {
+    // The app owns this file; failing to nudge it is not an error.
+    return false
+  }
+}
+
+/**
+ * Make sure a conversation exists in `agyhub_summaries_proto.pb`.
+ *
+ * This file is what the desktop app reads at startup: its log records one
+ * reconciliation per launch, and the record count matches this store exactly.
+ * A conversation missing here is invisible to the app no matter what the SQLite
+ * cache says, so a new one is appended from its own `raw_summary`.
+ */
+function ensureConversationInHub(config, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return false
+  const geminiDir = config?.geminiDir?.trim() || join(homedir(), '.gemini')
+  const appData = config?.appDataDir?.trim() || 'antigravity'
+  const dir = join(geminiDir, appData)
+  const hub = join(dir, 'agyhub_summaries_proto.pb')
+  if (!existsSync(hub)) return false
+  try {
+    const buffer = readFileSync(hub)
+    if (!roundTrips(buffer)) return false
+    if (hasConversation(buffer, sessionId)) return true
+    // The summary comes from the agent's own row, so the shape is never invented.
+    const { DatabaseSync } = require('node:sqlite')
+    const dbPath = join(dir, 'conversation_summaries.db')
+    if (!existsSync(dbPath)) return false
+    const db = new DatabaseSync(dbPath, { readOnly: true })
+    let row
+    try {
+      row = db.prepare('SELECT raw_summary FROM conversation_summaries WHERE conversation_id = ?').get(sessionId)
+    } finally {
+      db.close()
+    }
+    if (!row || !row.raw_summary) return false
+    const summary = Buffer.from(row.raw_summary)
+    if (!roundTrips(summary)) return false
+    const next = appendEntry(buffer, buildEntry(sessionId, summary))
+    if (!roundTrips(next)) return false
+    const temp = `${hub}.tmp`
+    writeFileSync(temp, next)
+    renameSync(temp, hub)
+    return true
+  } catch {
+    return false
   }
 }
 

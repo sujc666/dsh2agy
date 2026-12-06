@@ -150,3 +150,58 @@ export function projectOfConversation(buffer, conversationId) {
   }
   return ''
 }
+
+/** True when the store already lists this conversation. */
+export function hasConversation(buffer, conversationId) {
+  for (const entry of parseMessage(buffer, 0, buffer.length)) {
+    if (entry.field !== 1 || entry.wire !== 2) continue
+    const inner = parseMessage(entry.slice, 0, entry.slice.length)
+    const idField = inner.find((f) => f.field === 1 && f.wire === 2)
+    if (idField && idField.slice.toString('utf8') === conversationId) return true
+  }
+  return false
+}
+
+/**
+ * Rewrite the project id inside a standalone summary blob.
+ *
+ * `conversation_summaries.raw_summary` holds exactly the payload that lives at
+ * `field 2` of a store entry, so it can be repaired before being wrapped.
+ */
+export function setProjectInSummary(summary, projectId) {
+  if (!roundTrips(summary)) return null
+  const fields = parseMessage(summary, 0, summary.length)
+  let touched = false
+  for (const f17 of fields.filter((f) => f.field === 17 && f.wire === 2)) {
+    const inner = parseMessage(f17.slice, 0, f17.slice.length)
+    for (const p of inner.filter((f) => f.field === 18 && f.wire === 2)) {
+      if (p.slice.toString('utf8') === projectId) continue
+      p.slice = Buffer.from(projectId, 'utf8')
+      touched = true
+    }
+    f17.slice = encodeMessage(inner)
+  }
+  return touched ? encodeMessage(fields) : Buffer.from(summary)
+}
+
+/**
+ * Build one store entry from a conversation id and its summary blob.
+ *
+ * The entry is `field 1 { field 1 = id, field 2 = summary }` — both parts inside
+ * ONE wrapper. Appending them as siblings produces two unrelated top-level
+ * fields, which the app ignores.
+ */
+export function buildEntry(conversationId, summary) {
+  const idBytes = Buffer.from(conversationId, 'utf8')
+  const payload = Buffer.concat([
+    writeVarint((1n << 3n) | 2n), writeVarint(BigInt(idBytes.length)), idBytes,
+    writeVarint((2n << 3n) | 2n), writeVarint(BigInt(summary.length)), summary,
+  ])
+  return Buffer.concat([writeVarint((1n << 3n) | 2n), writeVarint(BigInt(payload.length)), payload])
+}
+
+/** Append an entry to a store, returning the new buffer. */
+export function appendEntry(buffer, entry) {
+  const entries = parseMessage(buffer, 0, buffer.length)
+  return Buffer.concat([encodeMessage(entries), entry])
+}
