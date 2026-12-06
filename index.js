@@ -1032,6 +1032,15 @@ class AgyConnection {
 
   async #runTurn(text) {
     const sessionId = await this.#ensureSession()
+    /*
+     * File a brand-new conversation under its folder's project.
+     *
+     * `/send` with `newSession` calls `useSession(undefined, cwd)`, which already
+     * schedules this, but a conversation created by the launchpad draft or by
+     * the tool path can reach here first. Doing it here as well covers both, and
+     * `assignProject` is idempotent.
+     */
+    this.#assignProjectWhenStored(sessionId, this.lastCwd)
     // A reply is assembled from the chunks of exactly one turn; resetting here
     // keeps the tool path and the panel path from sharing a stale transcript.
     this.lastAssistantText = ''
@@ -1611,6 +1620,17 @@ function folderUriOf(cwd) {
 function ensureProjectFor(config, cwd) {
   const uri = folderUriOf(cwd)
   if (uri === '') return ''
+  /*
+   * Scratch directories are not projects.
+   *
+   * A conversation created while the process sat in a temp folder should stay
+   * unfiled rather than inventing a "Temp" project in the desktop app's sidebar.
+   */
+  const normalized = cwd.replace(/\\/g, '/').toLowerCase()
+  const tmp = (process.env.TEMP || process.env.TMP || '').replace(/\\/g, '/').toLowerCase()
+  if (tmp !== '' && normalized.startsWith(tmp)) return ''
+  if (/\/appdata\/local\/temp(\/|$)/.test(normalized)) return ''
+  if (/\/\.dsh\/agy-link(\/|$)/.test(normalized)) return ''
   const dir = projectsDir(config)
   try {
     if (existsSync(dir)) {
