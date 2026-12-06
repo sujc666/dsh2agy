@@ -12,7 +12,7 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
-  existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
+  existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
@@ -655,6 +655,15 @@ class AgyConnection {
           // A failed write must not fail the conversation itself.
         }
       }
+      /*
+       * File the conversation under the project that owns its folder.
+       *
+       * `agy acp` always records `default-cli-project`, which the desktop app
+       * lists under "CLI Project" — so a conversation started here never showed
+       * up under the folder it belongs to. The row is written once the summary
+       * store has flushed it, so this is deferred briefly rather than raced.
+       */
+      this.#assignProjectWhenStored(adopted, cwd)
     }
     markSessionsStale()
     this.emit({
@@ -728,6 +737,32 @@ class AgyConnection {
   async #ensureSession() {
     if (this.sessionId !== null) return this.sessionId
     return this.useSession(undefined)
+  }
+
+  /**
+   * Retry the project assignment until the summary row exists.
+   *
+   * `session/new` returns before agy has flushed the conversation into
+   * `conversation_summaries`, so an immediate UPDATE would match nothing. A few
+   * short retries are enough; after that the conversation simply keeps the
+   * default project, which is what happened before this existed.
+   */
+  #assignProjectWhenStored(sessionId, cwd) {
+    const projectId = ensureProjectFor(this.config, cwd)
+    if (projectId === '') return
+    const delays = [400, 1200, 2500, 5000]
+    const attempt = (index) => {
+      if (this.closed) return
+      if (assignProject(this.config, sessionId, projectId)) {
+        markSessionsStale()
+        return
+      }
+      if (index >= delays.length) return
+      const timer = setTimeout(() => attempt(index + 1), delays[index])
+      // Never hold the process open just to finish a bookkeeping write.
+      timer.unref?.()
+    }
+    attempt(0)
   }
 
   #ingest(chunk) {
@@ -1530,6 +1565,168 @@ function workspaceLabel(raw) {
   return ''
 }
 
+/*
+ * Project assignment.
+ *
+ * Antigravity 1.5.24 groups its sidebar by PROJECT, and a project is a file:
+ * `~/.gemini/config/projects/<id>.json` carrying a name and the folder URIs it
+ * owns. The ACP surface has no parameter for choosing one, so every
+ * conversation it creates lands in `default-cli-project` ("CLI Project") and the
+ * desktop app shows it under that heading — or, for a folder that already has a
+ * real project, does not show it under the folder at all.
+ *
+ * The fix is to write the same file the app writes and point the conversation's
+ * `project_id` at it. Both are plain on-disk state, so this is a normal write,
+ * not a private protocol.
+ */
+function projectsDir(config) {
+  const geminiDir = config?.geminiDir?.trim() || join(homedir(), '.gemini')
+  return join(geminiDir, 'config', 'projects')
+}
+
+/** The URI form the desktop writes into a project's `resources`. */
+function folderUriOf(cwd) {
+  if (typeof cwd !== 'string' || cwd.trim() === '') return ''
+  const slash = cwd.trim().replace(/\\/g, '/')
+  const drive = /^([a-zA-Z]):\/(.*)$/.exec(slash)
+  if (drive) {
+    const rest = drive[2].split('/').filter((s) => s !== '').map((s) => encodeURIComponent(s)).join('/')
+    return `file:///${drive[1].toLowerCase()}%3A/${rest}`
+  }
+  const unc = /^\/\/([^/]+)\/(.*)$/.exec(slash)
+  if (unc) {
+    const rest = unc[2].split('/').filter((s) => s !== '').map((s) => encodeURIComponent(s)).join('/')
+    return `file://${unc[1]}/${rest}`
+  }
+  return 'file://' + slash
+}
+
+/**
+ * Find or create the project that owns `cwd`.
+ *
+ * Matching is by folder URI, so a project the user already created in the
+ * desktop app is reused rather than duplicated. Returns the project id, or ''
+ * when the folder cannot be represented.
+ */
+function ensureProjectFor(config, cwd) {
+  const uri = folderUriOf(cwd)
+  if (uri === '') return ''
+  const dir = projectsDir(config)
+  try {
+    if (existsSync(dir)) {
+      for (const name of readdirSync(dir)) {
+        if (!name.endsWith('.json')) continue
+        let parsed
+        try {
+          parsed = JSON.parse(readFileSync(join(dir, name), 'utf8'))
+        } catch {
+          continue
+        }
+        const resources = parsed?.projectResources?.resources
+        if (!Array.isArray(resources)) continue
+        for (const resource of resources) {
+          const candidate = resource?.folderUri ?? resource?.gitFolder?.folderUri
+          if (typeof candidate === 'string' && candidate === uri) {
+            return typeof parsed.id === 'string' && parsed.id !== '' ? parsed.id : name.replace(/\.json$/, '')
+          }
+        }
+      }
+    }
+    const id = randomUUID()
+    const name = workspaceFromPath(cwd) || 'workspace'
+    const payload = {
+      id,
+      name,
+      projectResources: { resources: [{ folderUri: uri }] },
+      permissionGrants: { v2Migrated: true },
+      settings: {},
+      isWorkspaceOnly: false,
+    }
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, `${id}.json`), JSON.stringify(payload, null, 2), 'utf8')
+    return id
+  } catch {
+    // A read-only or missing config directory is not worth failing a turn over:
+    // the conversation still exists, it just keeps the default project.
+    return ''
+  }
+}
+
+/**
+ * Point one stored conversation at `projectId`.
+ *
+ * The row lives in the same SQLite store the plugin already reads read-only, so
+ * this opens it writable for the duration of one UPDATE.
+ */
+function assignProject(config, sessionId, projectId) {
+  if (typeof sessionId !== 'string' || sessionId === '' || projectId === '') return false
+  try {
+    const geminiDir = config?.geminiDir?.trim() || join(homedir(), '.gemini')
+    const appData = config?.appDataDir?.trim() || 'antigravity'
+    const file = join(geminiDir, appData, 'conversation_summaries.db')
+    if (!existsSync(file)) return false
+    const { DatabaseSync } = require('node:sqlite')
+    const db = new DatabaseSync(file)
+    try {
+      const info = db.prepare('UPDATE conversation_summaries SET project_id = ? WHERE conversation_id = ?')
+        .run(projectId, sessionId)
+      return Number(info?.changes ?? 0) > 0
+    } finally {
+      db.close()
+    }
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Re-file every conversation that still sits in the default project.
+ *
+ * Conversations created before the per-folder assignment existed are all under
+ * `default-cli-project`, which is why the desktop app shows them under "CLI
+ * Project" instead of their folders. This walks them once and points each at the
+ * project its own `workspace_uris` names, creating projects as needed. It only
+ * touches rows whose recorded workspace resolves to a real folder.
+ */
+function backfillProjects(config) {
+  const geminiDir = config?.geminiDir?.trim() || join(homedir(), '.gemini')
+  const appData = config?.appDataDir?.trim() || 'antigravity'
+  const file = join(geminiDir, appData, 'conversation_summaries.db')
+  if (!existsSync(file)) return { moved: 0, created: 0 }
+  let moved = 0
+  try {
+    const { DatabaseSync } = require('node:sqlite')
+    const db = new DatabaseSync(file)
+    try {
+      const rows = db.prepare(
+        "SELECT conversation_id, workspace_uris FROM conversation_summaries"
+        + " WHERE project_id IS NULL OR project_id = '' OR project_id = 'default-cli-project'",
+      ).all()
+      const update = db.prepare('UPDATE conversation_summaries SET project_id = ? WHERE conversation_id = ?')
+      const seen = new Map()
+      for (const row of rows) {
+        const raw = row.workspace_uris instanceof Uint8Array
+          ? Buffer.from(row.workspace_uris).toString('utf8')
+          : String(row.workspace_uris ?? '')
+        const cwd = workspaceCwdFromUris(raw)
+        if (cwd === '') continue
+        let projectId = seen.get(cwd)
+        if (projectId === undefined) {
+          projectId = ensureProjectFor(config, cwd)
+          seen.set(cwd, projectId)
+        }
+        if (projectId === '') continue
+        if (Number(update.run(projectId, row.conversation_id)?.changes ?? 0) > 0) moved += 1
+      }
+      return { moved, created: seen.size }
+    } finally {
+      db.close()
+    }
+  } catch {
+    return { moved, created: 0 }
+  }
+}
+
 /** Normalize a SQLite or ISO timestamp string into an ISO-8601 string when valid. */
 function normalizeIsoTime(raw) {
   if (typeof raw !== 'string') return ''
@@ -2155,6 +2352,24 @@ export function apply(ctx, config = {}) {
       // A cold start that cannot find agy is reported on first use instead.
     }
   }, 500)
+
+  /*
+   * Re-file conversations that predate the per-folder project assignment.
+   *
+   * Runs once shortly after activation, off the request path. A failure here is
+   * cosmetic: the conversations still exist, they just keep the default project.
+   */
+  setTimeout(() => {
+    try {
+      const result = backfillProjects(settings)
+      if (result.moved > 0) {
+        markSessionsStale()
+        console.log(`[dsh2agy] filed ${result.moved} conversation(s) under ${result.created} project(s)`)
+      }
+    } catch {
+      // Bookkeeping only; never surface this to the panel.
+    }
+  }, 2500)
 
   /* The last client build that announced itself, for diagnosing stale modules. */
   let clientBuild = ''
