@@ -13,13 +13,13 @@ own tokens on your behalf.
 
 ## What you get
 
-- **Streaming replies.** Text arrives as the agent writes it, rendered as Markdown with copy buttons on every block.
+- **Streaming replies.** Text arrives as the agent writes it, rendered as Markdown with copy buttons on every block — and every message, yours and the agent's, carries its own copy control.
 - **Tool calls, visible.** Each command the agent runs appears as its own row with status; consecutive calls fold into one strip.
 - **Approval before execution.** Anything the agent wants to run stops at a card with the exact command, and waits for you.
 - **Your conversations, not a new silo.** The list is the same store the Antigravity desktop app uses, grouped by workspace. Open one and its history replays.
 - **Each conversation stays in its own folder.** `agy` keeps one workspace set per process, so the plugin starts a process per workspace: a new conversation is recorded against exactly the directory you chose, never a mix of every folder you have used.
 - **Copy, time, and tokens.** Every conversation offers **Copy conversation** (Markdown, with a header carrying id, workspace, both timestamps, and context usage) and **Copy session ID**. The same facts appear in the row tooltip and, in full, in the usage popover.
-- **Per-workspace approval policy.** Each workspace header carries a shield: **每次审批** pauses on every command, **自动允许** runs them, **自动拒绝** refuses them. The policy persists and is shared by both surfaces.
+- **Per-conversation approval policy.** The shield beside the composer sets **每次审批** / **自动允许** / **自动拒绝** for the conversation you are in, so two threads in one project can differ. On the launchpad the same pill picks what the next conversation inherits.
 - **Works on the phone.** A companion AI-HUB extension talks to the same host over your own network.
 - **A tool for the model.** `agy_ask` lets DSH's own agent hand a task to Antigravity and read back the answer.
 
@@ -104,8 +104,9 @@ polls, because the WebView bridge cannot carry an event stream.
 
 The phone offers the same three conversation tools as the desktop: **复制会话内容**
 and **复制会话 ID** in a row's `⋯` menu, a **会话详情** sheet with both timestamps,
-the token pair, and the id, and a per-workspace shield on every group header for
-the approval policy. The header's usage ring opens the same detail sheet.
+the token pair, and the id, and the same **命令权限** shield in the composer for
+the open conversation. Every message carries its own copy control. The header's
+usage ring opens the same detail sheet.
 
 ## Privacy
 
