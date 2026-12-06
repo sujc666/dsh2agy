@@ -751,21 +751,36 @@ class AgyConnection {
     const projectId = ensureProjectFor(this.config, cwd)
     if (projectId === '') return
     /*
-     * A row that already belongs to the right project needs nothing, and a row
-     * that still says `default-cli-project` after the agent rewrote it is
-     * exactly what this fixes. Retries cover the flush delay without spinning.
+     * Retry until the write both lands and survives.
+     *
+     * Two things race here. The row may not exist yet (the summary store flushes
+     * shortly after `session/new`), and — more importantly — `agy` rewrites the
+     * row when a turn settles, which puts `project_id` back to
+     * `default-cli-project`. A single write right after `turn-end` therefore
+     * gets overwritten. Each attempt waits, writes, then re-reads a moment later
+     * to confirm the value stuck; only a confirmed write ends the loop.
      */
-    const delays = [400, 1200, 2500, 5000, 9000]
+    const delays = [600, 1500, 3000, 6000, 10000, 15000]
     const attempt = (index) => {
       if (this.closed) return
-      if (assignProject(this.config, sessionId, projectId)) {
-        markSessionsStale()
+      if (!assignProject(this.config, sessionId, projectId)) {
+        if (index >= delays.length) return
+        const timer = setTimeout(() => attempt(index + 1), delays[index])
+        timer.unref?.()
         return
       }
-      if (index >= delays.length) return
-      const timer = setTimeout(() => attempt(index + 1), delays[index])
-      // Never hold the process open just to finish a bookkeeping write.
-      timer.unref?.()
+      // Confirm it survived the agent's own rewrite of the row.
+      const verify = setTimeout(() => {
+        if (this.closed) return
+        const current = readSessionProject(this.config, sessionId)
+        if (current === projectId) {
+          markSessionsStale()
+          return
+        }
+        if (index >= delays.length) return
+        attempt(index + 1)
+      }, 2500)
+      verify.unref?.()
     }
     attempt(0)
   }
@@ -1709,6 +1724,31 @@ function assignProject(config, sessionId, projectId) {
     }
   } catch {
     return false
+  }
+}
+
+/**
+ * Read the `project_id` currently stored for one conversation.
+ *
+ * Used to confirm an assignment survived the agent's own rewrite of the row.
+ */
+function readSessionProject(config, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return ''
+  try {
+    const geminiDir = config?.geminiDir?.trim() || join(homedir(), '.gemini')
+    const appData = config?.appDataDir?.trim() || 'antigravity'
+    const file = join(geminiDir, appData, 'conversation_summaries.db')
+    if (!existsSync(file)) return ''
+    const { DatabaseSync } = require('node:sqlite')
+    const db = new DatabaseSync(file, { readOnly: true })
+    try {
+      const row = db.prepare('SELECT project_id FROM conversation_summaries WHERE conversation_id = ?').get(sessionId)
+      return typeof row?.project_id === 'string' ? row.project_id : ''
+    } finally {
+      db.close()
+    }
+  } catch {
+    return ''
   }
 }
 
