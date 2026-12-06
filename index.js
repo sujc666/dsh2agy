@@ -2758,6 +2758,7 @@ export function apply(ctx, config = {}) {
         updatedAt: meta?.updatedAt ?? '',
         permission: getSessionPermission(prefs, activeId),
         draftPermission: getSessionPermission(prefs, null),
+        notify: prefs.notify,
         agent: connection?.agentInfo ?? null,
         version: BUNDLE_VERSION,
         clientBuild,
@@ -2816,6 +2817,7 @@ export function apply(ctx, config = {}) {
         updatedAt: meta?.updatedAt ?? '',
         permission: getSessionPermission(prefs, activeId),
         draftPermission: getSessionPermission(prefs, null),
+        notify: prefs.notify,
         agent: connection?.agentInfo ?? null,
         runningSessions: collectRunningSessions(settings, connection),
       })

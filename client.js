@@ -157,6 +157,17 @@ window.__ModuleLoader__.load({
       permAutoDesc: '该工作区的命令自动放行',
       permDenyDesc: '该工作区的命令自动拒绝',
       permSaved: '权限已设为「{mode}」',
+      notify: '提醒',
+      notifyDone: '回复完成',
+      notifyAttention: '需要你决定',
+      notifyDoneBody: 'Antigravity 已经回复',
+      notifyAttentionBody: 'Antigravity 在等待你批准一条命令',
+      notifyEnable: '开启提醒',
+      notifyEnableDesc: '完成回复或需要你决定时通知你',
+      notifyDoneDesc: '一轮回答结束时通知',
+      notifyAttentionDesc: '代理停下来等你批准命令时通知',
+      notifyBlocked: '浏览器未授予通知权限',
+      notifySaveFailed: '提醒设置保存失败',
       autoAllowed: '已自动允许',
       autoDenied: '已自动拒绝',
       noUsageYet: '打开或发消息后记录',
@@ -294,6 +305,17 @@ window.__ModuleLoader__.load({
       permAutoDesc: 'Automatically allow commands in this workspace',
       permDenyDesc: 'Automatically deny commands in this workspace',
       permSaved: 'Permission set to "{mode}"',
+      notify: 'Notifications',
+      notifyDone: 'Reply finished',
+      notifyAttention: 'Waiting on you',
+      notifyDoneBody: 'Antigravity has replied',
+      notifyAttentionBody: 'Antigravity is waiting for you to approve a command',
+      notifyEnable: 'Enable notifications',
+      notifyEnableDesc: 'Notify when a reply finishes or your decision is needed',
+      notifyDoneDesc: 'Notify when a turn ends',
+      notifyAttentionDesc: 'Notify when the agent stops for approval',
+      notifyBlocked: 'The browser did not grant notification permission',
+      notifySaveFailed: 'Could not save the notification settings',
       autoAllowed: 'Auto-allowed',
       autoDenied: 'Auto-denied',
       noUsageYet: 'Recorded after opening or replying',
@@ -448,6 +470,28 @@ window.__ModuleLoader__.load({
         animation:agy-menu-in 150ms cubic-bezier(.16,1,.3,1);transform-origin:top right;}
       .agy-meter-divider{height:1px;background:${T.b1};margin:8px 0;}
       .agy-meter-actions{display:grid;grid-template-columns:1fr auto;gap:6px;margin-top:9px;}
+      /* notification switches, in the same quiet language as the meter rows */
+      .agy-switch{position:relative;flex:none;width:34px;height:20px;padding:0;border:0;
+        border-radius:9999px;background:${T.l3};cursor:pointer;
+        transition:background .15s ease-out;}
+      .agy-switch.on{background:${accent};}
+      .agy-switch-knob{position:absolute;top:2px;left:2px;width:16px;height:16px;
+        border-radius:9999px;background:${T.bg};box-shadow:0 1px 2px ${tint(T.text, 20)};
+        transition:transform .15s cubic-bezier(.16,1,.3,1);}
+      .agy-switch.on .agy-switch-knob{transform:translateX(14px);}
+      .agy-switch:focus-visible{outline:2px solid ${T.focus};outline-offset:2px;}
+      .agy-notify-list{display:flex;flex-direction:column;gap:2px;margin-top:2px;}
+      .agy-check-row{display:flex;align-items:center;gap:7px;width:100%;padding:5px 6px;
+        border:0;border-radius:${T.rS};background:none;color:${T.text3};font:inherit;
+        font-size:11.5px;text-align:left;cursor:pointer;
+        transition:background .12s ease-out,color .12s ease-out;}
+      .agy-check-row:hover{background:${T.l1};}
+      .agy-check-row.on{color:${T.text};}
+      .agy-check-box{flex:none;width:14px;height:14px;display:inline-flex;
+        align-items:center;justify-content:center;border-radius:3px;
+        background:${T.l2};font-size:9px;color:${T.text3};}
+      .agy-check-row.on .agy-check-box{background:${accent};color:${T.bg};}
+      .agy-check-row:focus-visible{outline:2px solid ${T.focus};outline-offset:1px;}
       .agy-meter-act{display:inline-flex;align-items:center;justify-content:center;gap:5px;
         height:28px;padding:0 10px;border:0;border-radius:${T.rS};background:${T.l1};
         color:${T.text};font:inherit;font-size:12px;font-weight:500;cursor:pointer;
@@ -1786,6 +1830,8 @@ window.__ModuleLoader__.load({
       const [customWsOpen, setCustomWsOpen] = React.useState(false)
       const [customWsValue, setCustomWsValue] = React.useState('')
       const [permMenuFor, setPermMenuFor] = React.useState(null)
+      /** Notification switches, mirrored from the host's preferences. */
+      const [notifyPrefs, setNotifyPrefs] = React.useState({ enabled: false, done: true, attention: true })
       /** Policy of the open conversation, mirrored from /state for the composer. */
       const [sessionPermission, setSessionPermissionState] = React.useState('ask')
       /** Policy the next conversation will inherit, set on the launchpad. */
@@ -1972,6 +2018,77 @@ window.__ModuleLoader__.load({
           showToast(fill(t('permSaved'), { workspace: modeLabel, mode: '' }))
         }
       }, [setPreference, showToast, t])
+
+      /**
+       * Raise a desktop notification for a finished turn or a pending approval.
+       *
+       * Only when the page is hidden: the panel already shows both facts, so
+       * notifying while it is on screen is noise. Permission is requested lazily
+       * on the first event that would actually notify.
+       */
+      const raiseNotification = React.useCallback((event) => {
+        const prefs = notifyPrefsRef.current
+        if (!prefs.enabled) return
+        if (event.kind === 'done' && !prefs.done) return
+        if (event.kind === 'attention' && !prefs.attention) return
+        if (typeof document !== 'undefined' && !document.hidden) return
+        if (typeof Notification === 'undefined') return
+        if (Notification.permission === 'denied') return
+        if (Notification.permission !== 'granted') {
+          try { Notification.requestPermission() } catch { /* ignore */ }
+          return
+        }
+        const title = event.kind === 'attention' ? t('notifyAttention') : t('notifyDone')
+        let body = event.kind === 'attention'
+          ? (event.title || t('notifyAttentionBody'))
+          : (event.text || event.title || t('notifyDoneBody'))
+        if (body.length > 120) body = `${body.slice(0, 117)}…`
+        try {
+          const note = new Notification(title, {
+            body,
+            tag: `dsh2agy:${event.sessionId ?? 'x'}:${event.kind}`,
+          })
+          note.onclick = () => {
+            try { window.focus() } catch { /* ignore */ }
+            note.close()
+          }
+        } catch {
+          // Some environments expose Notification but refuse to construct one.
+        }
+      }, [t])
+
+      /** Latest switches, so the SSE callback never closes over stale state. */
+      const notifyPrefsRef = React.useRef(notifyPrefs)
+      React.useEffect(() => { notifyPrefsRef.current = notifyPrefs }, [notifyPrefs])
+
+      /**
+       * Save the notification switches.
+       *
+       * Turning the master switch on asks the browser for permission first: a
+       * switch that reads "on" while the platform has refused would be a lie.
+       */
+      const saveNotify = React.useCallback(async (patch) => {
+        const next = {
+          enabled: patch.enabled === undefined ? notifyPrefs.enabled : patch.enabled,
+          done: patch.done === undefined ? notifyPrefs.done : patch.done,
+          attention: patch.attention === undefined ? notifyPrefs.attention : patch.attention,
+        }
+        if (patch.enabled === true && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+          try {
+            const result = await Notification.requestPermission()
+            if (result !== 'granted') {
+              showToast(t('notifyBlocked'))
+              return
+            }
+          } catch {
+            showToast(t('notifyBlocked'))
+            return
+          }
+        }
+        setNotifyPrefs(next)
+        const ok = await setPreference('notify', '', next)
+        if (!ok) showToast(t('notifySaveFailed'))
+      }, [notifyPrefs, setPreference, showToast, t])
 
       const copySessionId = React.useCallback(async (targetId) => {
         if (!targetId) return
@@ -2237,6 +2354,13 @@ window.__ModuleLoader__.load({
               if (state.agent) setAgent(state.agent)
               if (Array.isArray(state.runningSessions)) setRunningSessions(state.runningSessions)
               if (typeof state.draftPermission === 'string') setDraftPermission(state.draftPermission)
+              if (state.notify && typeof state.notify === 'object') {
+                setNotifyPrefs({
+                  enabled: state.notify.enabled === true,
+                  done: state.notify.done !== false,
+                  attention: state.notify.attention !== false,
+                })
+              }
               if (sessionIdRef.current !== null && state.sessionId === sessionIdRef.current) {
                 setPhase(state.busy === true ? 'working' : (state.running ? 'ready' : 'idle'))
                 if (state.usage) setUsage(state.usage)
@@ -2252,6 +2376,10 @@ window.__ModuleLoader__.load({
           try {
             event = JSON.parse(message.data)
           } catch {
+            return
+          }
+          if (event.type === 'notify') {
+            raiseNotification(event)
             return
           }
           apply(event)
@@ -3296,6 +3424,50 @@ window.__ModuleLoader__.load({
                               : (activePerm === 'deny' ? t('permDeny') : t('permAsk'))),
                           ),
                         ]
+                        : null,
+                      /*
+                       * Notification switches live here because this panel is the
+                       * one place that already gathers "how should this behave"
+                       * settings, and they apply to the whole panel, not to one
+                       * conversation.
+                       */
+                      h('div', { key: 'n-div', className: 'agy-meter-divider' }),
+                      h('div', { key: 'n-head', className: 'agy-meter-row' },
+                        h('span', { className: 'agy-meter-key' }, t('notify')),
+                        h('button', {
+                          type: 'button',
+                          className: notifyPrefs.enabled ? 'agy-switch on' : 'agy-switch',
+                          role: 'switch',
+                          'aria-checked': notifyPrefs.enabled,
+                          'aria-label': t('notifyEnable'),
+                          onClick: () => { void saveNotify({ enabled: !notifyPrefs.enabled }) },
+                        }, h('span', { className: 'agy-switch-knob' })),
+                      ),
+                      notifyPrefs.enabled
+                        ? h('div', { key: 'n-list', className: 'agy-notify-list' }, [
+                          h('button', {
+                            key: 'n-done',
+                            type: 'button',
+                            className: notifyPrefs.done ? 'agy-check-row on' : 'agy-check-row',
+                            role: 'checkbox',
+                            'aria-checked': notifyPrefs.done,
+                            onClick: () => { void saveNotify({ done: !notifyPrefs.done }) },
+                          },
+                            h('span', { className: 'agy-check-box', 'aria-hidden': 'true' }, notifyPrefs.done ? '✓' : ''),
+                            h('span', null, t('notifyDoneDesc')),
+                          ),
+                          h('button', {
+                            key: 'n-attn',
+                            type: 'button',
+                            className: notifyPrefs.attention ? 'agy-check-row on' : 'agy-check-row',
+                            role: 'checkbox',
+                            'aria-checked': notifyPrefs.attention,
+                            onClick: () => { void saveNotify({ attention: !notifyPrefs.attention }) },
+                          },
+                            h('span', { className: 'agy-check-box', 'aria-hidden': 'true' }, notifyPrefs.attention ? '✓' : ''),
+                            h('span', null, t('notifyAttentionDesc')),
+                          ),
+                        ])
                         : null,
                       h('div', { className: 'agy-meter-actions' },
                         h('button', {
