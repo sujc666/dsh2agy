@@ -312,10 +312,16 @@
 
   .drawer-foot { flex: none; padding: 10px 14px calc(12px + env(safe-area-inset-bottom)); }
   .new-btn { display: flex; align-items: center; justify-content: center; gap: 8px;
-             width: 100%; height: 48px; border-radius: 9999px; border: 0;
+             flex: 1; min-width: 0; height: 48px; border-radius: 9999px; border: 0;
              background: var(--surface); color: var(--text);
              font: inherit; font-size: 14px; font-weight: 500; }
   .new-btn:active { background: var(--raise); }
+  .drawer-foot-row { display: flex; align-items: center; gap: 8px; }
+  .foot-icon { flex: none; width: 48px; height: 48px; display: inline-flex;
+               align-items: center; justify-content: center; border: 0;
+               border-radius: 9999px; background: var(--surface); color: var(--text-2); }
+  .foot-icon:active { background: var(--raise); }
+  .foot-icon.on { color: var(--accent); }
 
   /* ---------- transcript: document flow ---------- */
   .stream { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 16px 8px;
@@ -869,6 +875,10 @@
   var hiddenOpen = false
   /** Policy for the next conversation; the open conversation's own policy wins. */
   var draftPermission = 'ask'
+  /** Notification switches, mirrored from the host's preferences. */
+  var notifyPrefs = { enabled: false, done: true, attention: true }
+  /** Notification instances, kept so a tap can focus the right conversation. */
+  var liveNotifications = []
   /** Last `/state` snapshot, used when the list has not caught up yet. */
   var lastState = null
   /** History is fetched once per page load, not on every poll. */
@@ -992,6 +1002,7 @@
     plus: 'M8 3v10M3 8h10',
     close: 'M4 4l8 8M12 4l-8 8',
     alert: 'M8 2.5L14 13H2L8 2.5ZM8 6.5v3M8 11.4v.3',
+    bell: 'M8 2a3.2 3.2 0 0 0-3.2 3.2c0 2.6-.9 3.6-1.5 4.3h9.4c-.6-.7-1.5-1.7-1.5-4.3A3.2 3.2 0 0 0 8 2ZM6.6 11.5a1.5 1.5 0 0 0 2.8 0',
   }
 
   /*
@@ -2004,6 +2015,104 @@
     overlayHost.appendChild(layer)
   }
 
+  /**
+   * Notification settings, as a sheet in the same language as the permission one.
+   *
+   * The master switch also asks the browser for permission, because a switch
+   * that says "on" while the platform has refused would be a lie.
+   */
+  function openNotifySheet() {
+    var existing = document.getElementById('dsh2agy-notify-sheet')
+    if (existing !== null) existing.remove()
+
+    var layer = el('div', 'perm-layer')
+    layer.id = 'dsh2agy-notify-sheet'
+    var backdrop = el('div', 'perm-backdrop')
+    backdrop.onclick = function () { layer.remove() }
+    layer.appendChild(backdrop)
+
+    var sheet = el('section', 'perm-sheet')
+    sheet.setAttribute('role', 'dialog')
+    sheet.setAttribute('aria-label', '提醒')
+    var head = el('div', 'perm-sheet-head')
+    var titles = el('div', 'perm-sheet-titles')
+    titles.appendChild(el('div', 'perm-sheet-title', '提醒'))
+    titles.appendChild(el('div', 'perm-sheet-sub', 'Antigravity 完成回复或等你决定时通知你'))
+    head.appendChild(titles)
+    var closeBtn = el('button', 'icon-btn')
+    closeBtn.type = 'button'
+    closeBtn.setAttribute('aria-label', '关闭')
+    closeBtn.appendChild(icon(ICON.close, 16))
+    closeBtn.onclick = function () { layer.remove() }
+    head.appendChild(closeBtn)
+    sheet.appendChild(head)
+
+    var list = el('div', 'perm-sheet-list')
+    list.setAttribute('role', 'group')
+
+    function toggleRow(label, description, value, onToggle) {
+      var row = el('button', value ? 'perm-opt active' : 'perm-opt')
+      row.type = 'button'
+      row.setAttribute('role', 'switch')
+      row.setAttribute('aria-checked', value ? 'true' : 'false')
+      var bodyWrap = el('div', 'perm-opt-body')
+      bodyWrap.appendChild(el('div', 'perm-opt-name', label))
+      bodyWrap.appendChild(el('div', 'perm-opt-desc', description))
+      row.appendChild(bodyWrap)
+      row.appendChild(el('span', 'perm-opt-check', value ? '✓' : ''))
+      row.onclick = function () {
+        layer.remove()
+        onToggle(!value)
+      }
+      return row
+    }
+
+    list.appendChild(toggleRow(
+      '开启提醒',
+      Notification.permission === 'denied' ? '浏览器已拒绝通知权限，请在站点设置里允许' : '需要允许浏览器通知',
+      notifyPrefs.enabled,
+      function (next) {
+        if (next && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+          try {
+            Notification.requestPermission().then(function (result) {
+              if (result === 'granted') saveNotify({ enabled: true })
+              else toast('浏览器未授予通知权限')
+            }).catch(function () { toast('浏览器未授予通知权限') })
+          } catch (error) {
+            toast('这个浏览器不支持通知')
+          }
+          return
+        }
+        saveNotify({ enabled: next })
+      },
+    ))
+    list.appendChild(toggleRow('回复完成时提醒', '一轮回答结束时通知', notifyPrefs.done, function (next) {
+      saveNotify({ done: next })
+    }))
+    list.appendChild(toggleRow('需要我决定时提醒', '代理停下来等你批准命令时通知', notifyPrefs.attention, function (next) {
+      saveNotify({ attention: next })
+    }))
+
+    sheet.appendChild(list)
+    layer.appendChild(sheet)
+    overlayHost.appendChild(layer)
+  }
+
+  /** Persist one notification switch and refresh the local mirror. */
+  function saveNotify(patch) {
+    var next = {
+      enabled: patch.enabled === undefined ? notifyPrefs.enabled : patch.enabled,
+      done: patch.done === undefined ? notifyPrefs.done : patch.done,
+      attention: patch.attention === undefined ? notifyPrefs.attention : patch.attention,
+    }
+    notifyPrefs = next
+    setPreference('notify', '', next).then(function (ok) {
+      if (!ok) toast('提醒设置保存失败')
+      else if (next.enabled) startPolling()
+      renderStatus()
+    })
+  }
+
   function openWorkspaceSheet() {
     if (wsSheetOpen) return
     drawerOpen = false
@@ -2135,12 +2244,21 @@
     drawer.appendChild(bodyEl)
 
     var foot = el('div', 'drawer-foot')
+    var footRow = el('div', 'drawer-foot-row')
     var newBtn = el('button', 'new-btn')
     newBtn.type = 'button'
     newBtn.appendChild(icon(ICON.plus, 14))
     newBtn.appendChild(el('span', null, '新建会话'))
     newBtn.onclick = function () { choose(undefined, currentSessionCwd() || undefined) }
-    foot.appendChild(newBtn)
+    footRow.appendChild(newBtn)
+    var bellBtn = el('button', notifyPrefs.enabled ? 'foot-icon on' : 'foot-icon')
+    bellBtn.type = 'button'
+    bellBtn.setAttribute('aria-label', '提醒设置')
+    bellBtn.title = notifyPrefs.enabled ? '提醒已开启' : '提醒已关闭'
+    bellBtn.appendChild(icon(ICON.bell, 16))
+    bellBtn.onclick = openNotifySheet
+    footRow.appendChild(bellBtn)
+    foot.appendChild(footRow)
     drawer.appendChild(foot)
 
     overlayHost.appendChild(drawer)
@@ -3054,10 +3172,18 @@
   var pollFailures = 0
   var IDLE_INTERVAL = 1500
   var BUSY_INTERVAL = 450
+  /* Hidden-but-notifying cadence: fast enough to feel prompt, slow enough to spare the battery. */
+  var HIDDEN_INTERVAL = 4000
 
   function schedulePoll(delay) {
     if (pollTimer !== null) clearTimeout(pollTimer)
-    pollTimer = setTimeout(pollOnce, delay)
+    /*
+     * While the page is hidden and notifications are on, poll slowly: the point
+     * is only to learn that something finished or needs an answer, and a hidden
+     * page should not hold the radio awake at the busy cadence.
+     */
+    var effective = document.hidden && notifyPrefs.enabled ? Math.max(delay, HIDDEN_INTERVAL) : delay
+    pollTimer = setTimeout(pollOnce, effective)
   }
 
   function pollOnce() {
@@ -3076,6 +3202,13 @@
       // has caught up with a freshly opened conversation.
       lastState = body
       if (typeof body.draftPermission === 'string') draftPermission = body.draftPermission
+      if (body.notify && typeof body.notify === 'object') {
+        notifyPrefs = {
+          enabled: body.notify.enabled === true,
+          done: body.notify.done !== false,
+          attention: body.notify.attention !== false,
+        }
+      }
       if (Array.isArray(body.runningSessions)) {
         runningSessions = body.runningSessions
         renderBanner()
@@ -3168,11 +3301,65 @@
 
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) {
-      if (pollTimer !== null) { clearTimeout(pollTimer); pollTimer = null }
+      /*
+       * Keep polling while hidden when notifications are on.
+       *
+       * Stopping the poll saved nothing worth the loss: a reader who switched
+       * away would never learn that the agent finished or is blocked. The slow
+       * cadence below keeps that cheap.
+       */
+      if (notifyPrefs.enabled) {
+        schedulePoll(0)
+      } else if (pollTimer !== null) {
+        clearTimeout(pollTimer)
+        pollTimer = null
+      }
     } else {
       startPolling()
     }
   })
+
+  /**
+   * Raise a system notification for a finished turn or a pending approval.
+   *
+   * Three things must all hold, and each one is a real reason not to notify:
+   * the reader enabled it, this kind is enabled, and the page is not the thing
+   * they are looking at. Notification permission is asked for lazily — on the
+   * first event that would actually notify — because a prompt at page load is
+   * both annoying and easy to dismiss by reflex.
+   */
+  function maybeNotify(event) {
+    if (!notifyPrefs.enabled) return
+    if (event.kind === 'done' && !notifyPrefs.done) return
+    if (event.kind === 'attention' && !notifyPrefs.attention) return
+    if (!document.hidden) return
+    if (typeof Notification === 'undefined') return
+    if (Notification.permission === 'denied') return
+    if (Notification.permission !== 'granted') {
+      try { Notification.requestPermission() } catch (error) { return }
+      return
+    }
+    var title = event.kind === 'attention' ? '需要你决定' : '回复完成'
+    var body = event.kind === 'attention'
+      ? (event.title || 'Antigravity 在等待你批准一条命令')
+      : (event.text || event.title || 'Antigravity 已经回复')
+    if (body.length > 120) body = body.slice(0, 117) + '…'
+    try {
+      var note = new Notification(title, {
+        body: body,
+        tag: 'dsh2agy:' + (event.sessionId || 'x') + ':' + event.kind,
+        renotify: false,
+      })
+      note.onclick = function () {
+        try { window.focus() } catch (error) { /* ignore */ }
+        note.close()
+      }
+      liveNotifications.push(note)
+      if (liveNotifications.length > 8) liveNotifications.shift()
+    } catch (error) {
+      // Some WebViews expose Notification but refuse to construct one.
+    }
+  }
 
   function handle(event) {
     switch (event.type) {
@@ -3256,6 +3443,14 @@
             : ('这一轮提前结束：' + event.stopReason) })
         }
         renderStatus(); render(); return
+      case 'notify':
+        /*
+         * A system notification, raised only when this page is not the thing the
+         * reader is looking at: notifying about a reply that is already on screen
+         * is noise. `notifyPrefs` mirrors the host's switches.
+         */
+        maybeNotify(event)
+        return
       case 'fatal':
         phase = 'failed'; setBusy(false)
         push({ role: 'error', text: 'agy 启动失败：' + event.message,

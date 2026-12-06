@@ -1011,6 +1011,17 @@ class AgyConnection {
       allowLabel,
       standing,
     })
+    /*
+     * The agent is now waiting on a human, which is the one moment a
+     * notification is genuinely useful: nothing moves until someone answers.
+     */
+    this.emit({
+      type: 'notify',
+      kind: 'attention',
+      sessionId: this.busySessionId,
+      title: title || '',
+      text: detail || '',
+    })
     this.pendingPermissions ??= new Map()
     this.pendingPermissions.set(requestId, { frame, allow, deny })
   }
@@ -1122,6 +1133,20 @@ class AgyConnection {
       }
       this.liveTurns.delete(sessionId)
       this.busySessionId = null
+      /*
+       * Announce the finished turn.
+       *
+       * The panel may be closed, or on another conversation; a `notify` event
+       * lets any open surface raise a system notification. It is emitted after
+       * `turn-end` so a listener always sees the settled state first.
+       */
+      this.emit({
+        type: 'notify',
+        kind: 'done',
+        sessionId,
+        title: this.lastTitle || '',
+        text: this.lastAssistantText ? this.lastAssistantText.slice(0, 160) : '',
+      })
       /*
        * File the conversation AFTER the turn settles.
        *
@@ -2157,7 +2182,10 @@ function getSessionPermission(prefs, sessionId) {
 
 /** Read the preference sets, tolerating any failure. */
 function readPreferences(config) {
-  const empty = { hidden: new Set(), collapsed: new Set(), sessionPermissions: {}, draftPermission: 'ask' }
+  const empty = {
+    hidden: new Set(), collapsed: new Set(), sessionPermissions: {}, draftPermission: 'ask',
+    notify: { enabled: false, done: true, attention: true },
+  }
   try {
     const file = preferencesFile(config)
     if (!existsSync(file)) return empty
@@ -2170,11 +2198,17 @@ function readPreferences(config) {
       }
     }
     const draft = parsed.draftPermission
+    const notify = parsed.notify && typeof parsed.notify === 'object' ? parsed.notify : {}
     return {
       hidden: new Set(Array.isArray(parsed.hidden) ? parsed.hidden.filter((v) => typeof v === 'string') : []),
       collapsed: new Set(Array.isArray(parsed.collapsed) ? parsed.collapsed.filter((v) => typeof v === 'string') : []),
       sessionPermissions,
       draftPermission: draft === 'auto' || draft === 'deny' ? draft : 'ask',
+      notify: {
+        enabled: notify.enabled === true,
+        done: notify.done !== false,
+        attention: notify.attention !== false,
+      },
     }
   } catch {
     return empty
@@ -2194,11 +2228,17 @@ function writePreferences(config, prefs) {
   const draft = prefs.draftPermission === 'auto' || prefs.draftPermission === 'deny'
     ? prefs.draftPermission
     : 'ask'
+  const notify = prefs.notify && typeof prefs.notify === 'object' ? prefs.notify : {}
   const payload = JSON.stringify({
     hidden: [...prefs.hidden].sort(),
     collapsed: [...prefs.collapsed].sort(),
     sessionPermissions: cleanPerms,
     draftPermission: draft,
+    notify: {
+      enabled: notify.enabled === true,
+      done: notify.done !== false,
+      attention: notify.attention !== false,
+    },
   }, null, 2)
   mkdirSync(dirname(file), { recursive: true })
   const temp = `${file}.tmp`
@@ -2990,6 +3030,7 @@ export function apply(ctx, config = {}) {
           collapsed: [...prefs.collapsed],
           sessionPermissions: prefs.sessionPermissions,
           draftPermission: prefs.draftPermission,
+          notify: prefs.notify,
           current: agent.sessionId,
           running: runningSessions.length,
           runningSessions,
@@ -3062,6 +3103,17 @@ export function apply(ctx, config = {}) {
         } else {
           prefs.sessionPermissions[key] = value
         }
+      } else if (action === 'notify') {
+        /*
+         * Notification switches.
+         *
+         * `enabled` is the master switch; `done` and `attention` narrow it to
+         * one kind each. Absent fields keep their current value so a surface can
+         * flip one toggle without sending the whole object.
+         */
+        if (typeof body.enabled === 'boolean') prefs.notify.enabled = body.enabled
+        if (typeof body.done === 'boolean') prefs.notify.done = body.done
+        if (typeof body.attention === 'boolean') prefs.notify.attention = body.attention
       } else {
         sendJson(res, 400, { error: 'unknown action' })
         return
@@ -3077,6 +3129,7 @@ export function apply(ctx, config = {}) {
         collapsed: [...prefs.collapsed].sort(),
         sessionPermissions: prefs.sessionPermissions,
         draftPermission: prefs.draftPermission,
+        notify: prefs.notify,
       })
     },
   }), 'dsh2agy: POST preferences')
