@@ -966,6 +966,10 @@ window.__ModuleLoader__.load({
       .agy-input-status{flex:1;min-width:0;display:flex;align-items:center;gap:5px;
         font-size:${T.t4};color:${T.text3};padding-left:4px;
         overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+      /* the left half of the footer: pills stay outside the clipping span */
+      .agy-foot-left{flex:1;min-width:0;display:flex;align-items:center;gap:6px;}
+      .agy-foot-left > .agy-ws-wrap{flex:0 1 auto;}
+      .agy-foot-left > .agy-input-status{flex:0 1 auto;}
       .agy-ws-wrap{position:relative;flex:0 1 auto;min-width:0;max-width:calc(100% - 44px);
         display:flex;align-items:center;}
       .agy-ws-pill{display:inline-flex;align-items:center;gap:5px;max-width:100%;height:26px;
@@ -3162,6 +3166,12 @@ window.__ModuleLoader__.load({
             : null,
         )
 
+      /*
+       * The hint is the only thing that belongs in the status span: it is the
+       * part that may be truncated. The pills are separate flex children of the
+       * footer, because `.agy-input-status` clips (`overflow:hidden`) and would
+       * both squeeze them and cut off their popovers.
+       */
       const statusSlot = offline
         ? h('span', { className: 'agy-input-status off' },
           h('span', { className: 'agy-mini-dot' }), t('reconnecting'))
@@ -3169,7 +3179,6 @@ window.__ModuleLoader__.load({
           ? h('span', { className: 'agy-input-status busy' },
             h('span', { className: 'agy-mini-dot' }), t('thinking'))
           : h('span', { className: 'agy-input-status' },
-            workspacePicker, permissionPicker,
             h('span', { className: 'agy-input-hint' }, t('shortcutHint')))
 
 
@@ -3381,7 +3390,16 @@ window.__ModuleLoader__.load({
               onKeyDown,
             }),
             h('div', { className: 'agy-input-foot' },
-              statusSlot,
+              /*
+               * Pills sit directly in the footer, not inside the status span:
+               * the status span clips its content, which hid these buttons and
+               * cut off their popovers.
+               */
+              h('div', { className: 'agy-foot-left' },
+                workspacePicker,
+                permissionPicker,
+                statusSlot,
+              ),
               h('button', {
                 type: 'button',
                 className: busy ? 'agy-send stop' : (draft.trim() === '' ? 'agy-send idle' : 'agy-send ready'),

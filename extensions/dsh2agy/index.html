@@ -648,6 +648,10 @@
   .input::placeholder { color: var(--muted); }
   .input-foot { display: flex; align-items: center; justify-content: space-between;
                 gap: 8px; min-height: 44px; padding: 0 9px 7px 14px; }
+  /* the pills and the status share one non-clipping row */
+  .foot-left { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+  .foot-left > .ws-pill { flex: 0 1 auto; }
+  .foot-left > .perm-pill { flex: none; }
   .ws-pill { display: inline-flex; align-items: center; gap: 6px;
              max-width: calc(100% - 56px); height: 30px; padding: 0 11px;
              border: 0; border-radius: 9999px; background: var(--raise);
@@ -715,7 +719,7 @@
                     border-radius: 12px; background: var(--primary);
                     color: var(--bg); font: inherit; font-size: 14px; font-weight: 600; }
   .ws-sheet-apply:disabled { opacity: .4; }
-  .input-status { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px;
+  .input-status { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px;
                   font-size: 12px; color: var(--muted); padding-left: 4px;
                   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .input-status[hidden] { display: none; }
@@ -805,9 +809,11 @@
     <div class="input-card">
       <textarea class="input" id="input" placeholder="给 Antigravity 发指令…" rows="1"></textarea>
       <div class="input-foot">
-        <button class="ws-pill" id="ws-pill" type="button" aria-label="选择新建会话的工作区" hidden></button>
-        <button class="perm-pill" id="perm-pill" type="button" aria-label="这段对话的命令权限"></button>
-        <span class="input-status" id="status"></span>
+        <div class="foot-left">
+          <button class="ws-pill" id="ws-pill" type="button" aria-label="选择新建会话的工作区" hidden></button>
+          <button class="perm-pill" id="perm-pill" type="button" aria-label="这段对话的命令权限"></button>
+          <span class="input-status" id="status"></span>
+        </div>
         <button class="stop-btn" id="stop" type="button" aria-label="停止" hidden>
           <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
             <rect x="4" y="4" width="8" height="8" rx="1.6" fill="currentColor"/>
@@ -1360,15 +1366,21 @@
     }
     var offline = phase === 'failed' || phase === 'reconnecting'
     var activeDraftCwd = draftCwd || defaultCwd
-    var showWsPill = Boolean(wsPill && sessionId === null && !offline && !busy && activeDraftCwd !== '')
+    /*
+     * The workspace pill is shown on the launchpad, and inside a conversation it
+     * becomes a read-out of where that conversation lives (it is still the
+     * target for the NEXT conversation, which is what the picker edits).
+     */
+    var currentCwd = sessionId === null ? activeDraftCwd : (currentSessionCwd() || activeDraftCwd)
+    var showWsPill = Boolean(wsPill && !offline && currentCwd !== '')
     if (wsPill) {
       wsPill.hidden = !showWsPill
       if (showWsPill) {
         wsPill.innerHTML = ''
         wsPill.appendChild(icon(ICON.folder, 13))
-        wsPill.appendChild(el('span', 'ws-pill-name', workspaceNameOf(activeDraftCwd)))
+        wsPill.appendChild(el('span', 'ws-pill-name', workspaceNameOf(currentCwd)))
         wsPill.appendChild(el('span', 'ws-pill-caret', '▾'))
-        wsPill.title = activeDraftCwd
+        wsPill.title = currentCwd
       }
     }
     /*
@@ -1388,7 +1400,7 @@
       permPill.title = permTip
       permPill.setAttribute('aria-label', permTip)
     }
-    statusEl.hidden = showWsPill || !offline && !busy
+    statusEl.hidden = !offline && !busy
 
     statusEl.className = offline ? 'input-status off'
       : (busy ? 'input-status busy' : 'input-status')
